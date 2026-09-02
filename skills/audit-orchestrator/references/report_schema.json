@@ -1,0 +1,22 @@
+{
+  "site": "example.com",
+  "audited_at": "2026-09-20T14:32:00Z",
+  "summary": {
+    "total_findings": 6,
+    "critical": 1,
+    "high": 2,
+    "medium": 3
+  },
+  "findings": [
+    {
+      "id": "F-001",
+      "title": "No JSON-LD structured data on product pages",
+      "severity": "high",
+      "evidence": "Crawled 12 product pages; 0/12 contain schema.org markup.",
+      "suggested_action": {
+        "summary": "Add Product/Offer JSON-LD to every product page.",
+        "priority": "high"
+      }
+    }
+  ]
+}
