@@ -11,13 +11,34 @@ CRA_SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "crawl-render-
 if str(CRA_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(CRA_SCRIPTS_DIR))
 
-from extract_schema import SchemaExtractionResult
-from render_diff import RenderDiffResult
-from robots_sitemap import SitemapResult
+# Add freshness-corroboration scripts directory to sys.path
+FRESHNESS_SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "freshness-corroboration" / "scripts"
+if str(FRESHNESS_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(FRESHNESS_SCRIPTS_DIR))
+
+from entity_corroborator import (  # type: ignore[import-not-found]
+    EntityCorroborationResult,
+    FreshnessSignal,
+    SameAsCheck,
+)
+from extract_schema import SchemaExtractionResult  # type: ignore[import-not-found]
+from fact_consistency import (  # type: ignore[import-not-found]
+    FactComparison,
+    FactConsistencyResult,
+)
+from legacy_url_discovery import (  # type: ignore[import-not-found]
+    LegacyDiscoveryResult,
+)
+from render_diff import RenderDiffResult  # type: ignore[import-not-found]
+from robots_sitemap import SitemapResult  # type: ignore[import-not-found]
 
 SOURCE_SKILL_CRAWL_RENDER = "crawl-render-audit"
 SCHEMA_MISSING_HIGH_SEVERITY_THRESHOLD = 0.50
 HEURISTIC_CORROBORATION_PAGE_THRESHOLD = 2
+
+SOURCE_SKILL_FRESHNESS = "freshness-corroboration"
+STALE_AGE_DAYS_FOR_CORROBORATION = 365
+MISMATCHED_FACTS_HIGH_SEVERITY_THRESHOLD = 2
 
 Severity = Literal["critical", "high", "medium"]
 
@@ -205,3 +226,179 @@ def build_crawl_render_findings(
     findings.extend(_build_schema_findings(schema_results))
 
     return findings
+
+
+def _build_legacy_url_findings(legacy_result: LegacyDiscoveryResult) -> list[Finding]:
+    """Generates legacy URL findings from LegacyDiscoveryResult."""
+    findings: list[Finding] = []
+
+    if legacy_result.status == "partial" or not legacy_result.candidates:
+        return findings
+
+    count = len(legacy_result.candidates)
+    tier = legacy_result.tier_used or "unknown_tier"
+
+    findings.append(
+        Finding(
+            id="F-STALE-001",
+            title="Reachable legacy URLs detected",
+            severity="medium",
+            evidence=f"Found {count} legacy URL(s) still reachable and absent from current navigation, discovered via {tier}.",
+            suggested_action=SuggestedAction(
+                summary=f"Implement 301 redirects or deprecate the {count} legacy URL(s) discovered via {tier}.",
+                priority="medium",
+            ),
+            source_skill=SOURCE_SKILL_FRESHNESS,
+            confidence="high",
+        )
+    )
+
+    return findings
+
+
+def _build_staleness_findings(
+    entity_results: list[EntityCorroborationResult],
+    fact_results: list[FactConsistencyResult],
+) -> list[Finding]:
+    """Generates content staleness findings by combining freshness signals and fact consistency results.
+
+    Per SSOT §6.3, a staleness finding requires actual evidence of content mismatch;
+    a stale metadata signal alone does NOT produce a finding.
+    """
+    findings: list[Finding] = []
+
+    stale_signals: list[FreshnessSignal] = []
+    max_age_days: int | None = None
+
+    for e_res in entity_results:
+        for signal in e_res.freshness_signals:
+            if signal.age_days is not None and signal.age_days > STALE_AGE_DAYS_FOR_CORROBORATION:
+                stale_signals.append(signal)
+                if max_age_days is None or signal.age_days > max_age_days:
+                    max_age_days = signal.age_days
+
+    mismatched_comparisons: list[FactComparison] = []
+    for f_res in fact_results:
+        for comp in f_res.comparisons:
+            if comp.matches is False:
+                mismatched_comparisons.append(comp)
+
+    has_stale_signal = len(stale_signals) > 0
+    has_fact_mismatch = len(mismatched_comparisons) > 0
+
+    # Rule: Stale signal alone with NO fact mismatch -> no finding!
+    if not has_fact_mismatch:
+        return findings
+
+    mismatch_count = len(mismatched_comparisons)
+    if has_stale_signal:
+        severity: Severity = "high" if mismatch_count >= MISMATCHED_FACTS_HIGH_SEVERITY_THRESHOLD else "medium"
+        mismatch_details = "; ".join(
+            f"{c.fact_type}: page states '{c.target_value}', but external source states '{c.external_value}'"
+            for c in mismatched_comparisons
+        )
+        evidence = f"{mismatch_details}. Page metadata age: {max_age_days} days."
+    else:
+        severity = "medium"
+        mismatch_details = "; ".join(
+            f"{c.fact_type}: page states '{c.target_value}', but external source states '{c.external_value}'"
+            for c in mismatched_comparisons
+        )
+        evidence = f"{mismatch_details}. Note: No corroborating age signal was found in page metadata."
+
+    findings.append(
+        Finding(
+            id="F-FRESH-001",
+            title="Outdated page content detected via cross-source corroboration",
+            severity=severity,
+            evidence=evidence,
+            suggested_action=SuggestedAction(
+                summary="Audit and update conflicting page facts to align with authoritative external brand sources.",
+                priority=severity,
+            ),
+            source_skill=SOURCE_SKILL_FRESHNESS,
+            confidence="high",
+        )
+    )
+
+    return findings
+
+
+def _build_entity_ambiguity_findings(
+    entity_results: list[EntityCorroborationResult],
+) -> list[Finding]:
+    """Generates entity ambiguity findings for broken or mismatched sameAs schema links."""
+    findings: list[Finding] = []
+
+    broken_checks: list[SameAsCheck] = []
+    mismatched_checks: list[SameAsCheck] = []
+
+    for e_res in entity_results:
+        for check in e_res.same_as_checks:
+            if not check.resolves:
+                broken_checks.append(check)
+            elif check.entity_name_match is False:
+                mismatched_checks.append(check)
+
+    finding_index = 1
+
+    if mismatched_checks:
+        first_mismatch = mismatched_checks[0]
+        evidence = f"sameAs entity link '{first_mismatch.url}' resolved but entity name did not match expected brand."
+        if len(mismatched_checks) > 1:
+            evidence += f" ({len(mismatched_checks)} mismatched entity link(s) found)."
+
+        findings.append(
+            Finding(
+                id=f"F-ENT-{finding_index:03d}",
+                title="Mismatched entity sameAs link",
+                severity="high",
+                evidence=evidence,
+                suggested_action=SuggestedAction(
+                    summary="Update sameAs schema links to point to verified official Wikipedia/Wikidata entity pages.",
+                    priority="high",
+                ),
+                source_skill=SOURCE_SKILL_FRESHNESS,
+                confidence="high",
+            )
+        )
+        finding_index += 1
+
+    if broken_checks:
+        first_broken = broken_checks[0]
+        evidence = f"sameAs entity link '{first_broken.url}' failed to resolve."
+        if len(broken_checks) > 1:
+            evidence += f" ({len(broken_checks)} broken entity link(s) found)."
+
+        findings.append(
+            Finding(
+                id=f"F-ENT-{finding_index:03d}",
+                title="Unreachable entity sameAs link",
+                severity="medium",
+                evidence=evidence,
+                suggested_action=SuggestedAction(
+                    summary="Fix or remove broken sameAs URLs in Organization/Brand structured data.",
+                    priority="medium",
+                ),
+                source_skill=SOURCE_SKILL_FRESHNESS,
+                confidence="high",
+            )
+        )
+
+    return findings
+
+
+def build_freshness_corroboration_findings(
+    legacy_result: LegacyDiscoveryResult,
+    entity_results: list[EntityCorroborationResult],
+    fact_results: list[FactConsistencyResult],
+) -> list[Finding]:
+    """Turns freshness-corroboration's raw script outputs into Finding objects."""
+    findings: list[Finding] = []
+
+    findings.extend(_build_legacy_url_findings(legacy_result))
+    findings.extend(_build_staleness_findings(entity_results, fact_results))
+    findings.extend(_build_entity_ambiguity_findings(entity_results))
+
+    return findings
+
