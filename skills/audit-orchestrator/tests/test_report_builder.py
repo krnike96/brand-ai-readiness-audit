@@ -10,20 +10,26 @@ from pydantic import ValidationError
 AO_SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 CRA_SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "crawl-render-audit" / "scripts"
 FRE_SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "freshness-corroboration" / "scripts"
+ENG_SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "engagement-audit" / "scripts"
+IDE_SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "identity-clarity-audit" / "scripts"
 
-for p in (AO_SCRIPTS_DIR, CRA_SCRIPTS_DIR, FRE_SCRIPTS_DIR):
+for p in (AO_SCRIPTS_DIR, CRA_SCRIPTS_DIR, FRE_SCRIPTS_DIR, ENG_SCRIPTS_DIR, IDE_SCRIPTS_DIR):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
 from entity_corroborator import EntityCorroborationResult, FreshnessSignal, SameAsCheck
+from entity_disambiguation import BrandDisambiguation, CategoryDisambiguation, EntityDisambiguationResult
 from extract_schema import SchemaCompleteness, SchemaExtractionResult
 from fact_consistency import FactComparison, FactConsistencyResult
 from legacy_url_discovery import LegacyDiscoveryResult, LegacyUrlCandidate
+from mobile_perf_check import MobilePerfResult
+from orientation_signals import OrientationSignals
 from render_diff import RenderDiffResult
 from report_builder import (
     Finding,
     SuggestedAction,
     build_crawl_render_findings,
+    build_engagement_and_identity_findings,
     build_freshness_corroboration_findings,
 )
 from robots_sitemap import SitemapResult
@@ -494,4 +500,283 @@ def test_build_freshness_corroboration_findings_end_to_end():
     assert len(findings) == 3
     finding_ids = [f.id for f in findings]
     assert finding_ids == ["F-STALE-001", "F-FRESH-001", "F-ENT-001"]
+
+
+def test_orientation_single_missing_breadcrumb_medium_severity():
+    orientation_res = [
+        OrientationSignals(
+            page_url="https://example.com/p1",
+            page_type="product",
+            has_breadcrumbs=False,
+            breadcrumb_source=None,
+            has_onpage_search=True,
+            heading_matches_intent=True,
+            key_facts_visible_without_interaction=True,
+        ),
+        OrientationSignals(
+            page_url="https://example.com/p2",
+            page_type="product",
+            has_breadcrumbs=True,
+            breadcrumb_source="schema",
+            has_onpage_search=True,
+            heading_matches_intent=True,
+            key_facts_visible_without_interaction=True,
+        ),
+        OrientationSignals(
+            page_url="https://example.com/p3",
+            page_type="article",
+            has_breadcrumbs=True,
+            breadcrumb_source="schema",
+            has_onpage_search=True,
+            heading_matches_intent=True,
+            key_facts_visible_without_interaction=None,
+        ),
+    ]
+
+    findings = build_engagement_and_identity_findings(orientation_res, [], [])
+
+    eng_findings = [f for f in findings if f.id.startswith("F-ENG-")]
+    assert len(eng_findings) == 1
+    assert eng_findings[0].id == "F-ENG-001"
+    assert eng_findings[0].severity == "medium"
+    assert "1 of 3 audited product/article pages lack breadcrumb navigation." in eng_findings[0].evidence
+
+
+def test_orientation_multiple_missing_breadcrumbs_high_severity():
+    orientation_res = [
+        OrientationSignals(
+            page_url="https://example.com/p1",
+            page_type="product",
+            has_breadcrumbs=False,
+            breadcrumb_source=None,
+            has_onpage_search=True,
+            heading_matches_intent=True,
+            key_facts_visible_without_interaction=True,
+        ),
+        OrientationSignals(
+            page_url="https://example.com/p2",
+            page_type="product",
+            has_breadcrumbs=False,
+            breadcrumb_source=None,
+            has_onpage_search=True,
+            heading_matches_intent=True,
+            key_facts_visible_without_interaction=True,
+        ),
+        OrientationSignals(
+            page_url="https://example.com/p3",
+            page_type="article",
+            has_breadcrumbs=True,
+            breadcrumb_source="schema",
+            has_onpage_search=True,
+            heading_matches_intent=True,
+            key_facts_visible_without_interaction=None,
+        ),
+    ]
+
+    findings = build_engagement_and_identity_findings(orientation_res, [], [])
+
+    eng_findings = [f for f in findings if f.id.startswith("F-ENG-")]
+    assert len(eng_findings) == 1
+    assert eng_findings[0].id == "F-ENG-001"
+    assert eng_findings[0].severity == "high"
+    assert "2 of 3 audited product/article pages lack breadcrumb navigation." in eng_findings[0].evidence
+
+
+def test_orientation_missing_onpage_search_single_medium_finding():
+    orientation_res = [
+        OrientationSignals(
+            page_url="https://example.com/p1",
+            page_type="product",
+            has_breadcrumbs=True,
+            breadcrumb_source="schema",
+            has_onpage_search=False,
+            heading_matches_intent=True,
+            key_facts_visible_without_interaction=True,
+        ),
+        OrientationSignals(
+            page_url="https://example.com/p2",
+            page_type="article",
+            has_breadcrumbs=True,
+            breadcrumb_source="schema",
+            has_onpage_search=False,
+            heading_matches_intent=True,
+            key_facts_visible_without_interaction=None,
+        ),
+    ]
+
+    findings = build_engagement_and_identity_findings(orientation_res, [], [])
+
+    search_findings = [f for f in findings if "search" in f.title.lower()]
+    assert len(search_findings) == 1
+    assert search_findings[0].id == "F-ENG-001"
+    assert search_findings[0].severity == "medium"
+    assert search_findings[0].source_skill == "engagement-audit"
+
+
+def test_orientation_zero_issues_no_findings():
+    orientation_res = [
+        OrientationSignals(
+            page_url="https://example.com/p1",
+            page_type="product",
+            has_breadcrumbs=True,
+            breadcrumb_source="schema",
+            has_onpage_search=True,
+            heading_matches_intent=True,
+            key_facts_visible_without_interaction=True,
+        )
+    ]
+
+    findings = build_engagement_and_identity_findings(orientation_res, [], [])
+    assert len(findings) == 0
+
+
+def test_mobile_perf_missing_viewport_medium_severity():
+    mobile_res = [
+        MobilePerfResult(
+            page_url="https://example.com/p1",
+            has_viewport_meta=False,
+            viewport_content=None,
+            page_weight_bytes=1000,
+            page_weight_flagged=False,
+        )
+    ]
+
+    findings = build_engagement_and_identity_findings([], mobile_res, [])
+
+    mob_findings = [f for f in findings if f.id.startswith("F-MOB-")]
+    assert len(mob_findings) == 1
+    assert mob_findings[0].id == "F-MOB-001"
+    assert mob_findings[0].severity == "medium"
+    assert "Missing viewport meta tag" in mob_findings[0].title
+
+
+def test_mobile_perf_page_weight_flagged_always_medium_never_high():
+    mobile_res = [
+        MobilePerfResult(
+            page_url=f"https://example.com/p{i}",
+            has_viewport_meta=True,
+            viewport_content="width=device-width",
+            page_weight_bytes=600_000,
+            page_weight_flagged=True,
+        )
+        for i in range(10)
+    ]
+
+    findings = build_engagement_and_identity_findings([], mobile_res, [])
+
+    mob_findings = [f for f in findings if f.id.startswith("F-MOB-")]
+    assert len(mob_findings) == 1
+    assert mob_findings[0].severity == "medium"
+    assert mob_findings[0].severity != "high"
+    assert "Excessive HTML document weight" in mob_findings[0].title
+
+
+def test_identity_generic_brand_no_disambiguation_medium_severity():
+    identity_res = [
+        EntityDisambiguationResult(
+            page_url="https://example.com/about",
+            page_type="home",
+            brand=BrandDisambiguation(
+                brand_name="Shell",
+                is_generic_name=True,
+                has_disambiguating_schema=False,
+                disambiguating_fields_found=[],
+            ),
+            category=None,
+        )
+    ]
+
+    findings = build_engagement_and_identity_findings([], [], identity_res)
+
+    id_findings = [f for f in findings if f.id.startswith("F-ID-")]
+    assert len(id_findings) == 1
+    assert id_findings[0].id == "F-ID-001"
+    assert id_findings[0].severity == "medium"
+    assert id_findings[0].severity != "high"
+    assert "Generic brand name" in id_findings[0].title
+
+
+def test_identity_descriptive_copy_only_category_medium_severity():
+    identity_res = [
+        EntityDisambiguationResult(
+            page_url="https://example.com/products/shoe",
+            page_type="product",
+            brand=None,
+            category=CategoryDisambiguation(
+                has_structured_category=False,
+                category_source=None,
+                relies_on_descriptive_copy_only=True,
+            ),
+        )
+    ]
+
+    findings = build_engagement_and_identity_findings([], [], identity_res)
+
+    id_findings = [f for f in findings if f.id.startswith("F-ID-")]
+    assert len(id_findings) == 1
+    assert id_findings[0].id == "F-ID-001"
+    assert id_findings[0].severity == "medium"
+    assert id_findings[0].severity != "high"
+    assert "Product category relies on unstructured marketing copy" in id_findings[0].title
+
+
+def test_identity_zero_issues_no_findings():
+    identity_res = [
+        EntityDisambiguationResult(
+            page_url="https://example.com/company",
+            page_type="home",
+            brand=BrandDisambiguation(
+                brand_name="AcroTech Solutions",
+                is_generic_name=False,
+                has_disambiguating_schema=True,
+                disambiguating_fields_found=["sameAs", "address"],
+            ),
+            category=None,
+        )
+    ]
+
+    findings = build_engagement_and_identity_findings([], [], identity_res)
+    assert len(findings) == 0
+
+
+def test_build_engagement_and_identity_findings_end_to_end():
+    orientation_res = [
+        OrientationSignals(
+            page_url="https://example.com/p1",
+            page_type="product",
+            has_breadcrumbs=False,
+            breadcrumb_source=None,
+            has_onpage_search=True,
+            heading_matches_intent=True,
+            key_facts_visible_without_interaction=True,
+        )
+    ]
+    mobile_res = [
+        MobilePerfResult(
+            page_url="https://example.com/p1",
+            has_viewport_meta=False,
+            viewport_content=None,
+            page_weight_bytes=1000,
+            page_weight_flagged=False,
+        )
+    ]
+    identity_res = [
+        EntityDisambiguationResult(
+            page_url="https://example.com/about",
+            page_type="home",
+            brand=BrandDisambiguation(
+                brand_name="Shell",
+                is_generic_name=True,
+                has_disambiguating_schema=False,
+                disambiguating_fields_found=[],
+            ),
+            category=None,
+        )
+    ]
+
+    findings = build_engagement_and_identity_findings(orientation_res, mobile_res, identity_res)
+
+    assert len(findings) == 3
+    finding_ids = [f.id for f in findings]
+    assert finding_ids == ["F-ENG-001", "F-MOB-001", "F-ID-001"]
 

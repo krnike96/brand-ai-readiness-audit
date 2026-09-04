@@ -16,10 +16,23 @@ FRESHNESS_SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "freshne
 if str(FRESHNESS_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(FRESHNESS_SCRIPTS_DIR))
 
+# Add engagement-audit scripts directory to sys.path
+ENGAGEMENT_SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "engagement-audit" / "scripts"
+if str(ENGAGEMENT_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(ENGAGEMENT_SCRIPTS_DIR))
+
+# Add identity-clarity-audit scripts directory to sys.path
+IDENTITY_SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "identity-clarity-audit" / "scripts"
+if str(IDENTITY_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(IDENTITY_SCRIPTS_DIR))
+
 from entity_corroborator import (  # type: ignore[import-not-found]
     EntityCorroborationResult,
     FreshnessSignal,
     SameAsCheck,
+)
+from entity_disambiguation import (
+    EntityDisambiguationResult,  # type: ignore[import-not-found]
 )
 from extract_schema import SchemaExtractionResult  # type: ignore[import-not-found]
 from fact_consistency import (  # type: ignore[import-not-found]
@@ -29,6 +42,8 @@ from fact_consistency import (  # type: ignore[import-not-found]
 from legacy_url_discovery import (  # type: ignore[import-not-found]
     LegacyDiscoveryResult,
 )
+from mobile_perf_check import MobilePerfResult  # type: ignore[import-not-found]
+from orientation_signals import OrientationSignals  # type: ignore[import-not-found]
 from render_diff import RenderDiffResult  # type: ignore[import-not-found]
 from robots_sitemap import SitemapResult  # type: ignore[import-not-found]
 
@@ -39,6 +54,10 @@ HEURISTIC_CORROBORATION_PAGE_THRESHOLD = 2
 SOURCE_SKILL_FRESHNESS = "freshness-corroboration"
 STALE_AGE_DAYS_FOR_CORROBORATION = 365
 MISMATCHED_FACTS_HIGH_SEVERITY_THRESHOLD = 2
+
+SOURCE_SKILL_ENGAGEMENT = "engagement-audit"
+SOURCE_SKILL_IDENTITY = "identity-clarity-audit"
+ORIENTATION_ISSUE_HIGH_SEVERITY_PAGE_COUNT = 2
 
 Severity = Literal["critical", "high", "medium"]
 
@@ -401,4 +420,321 @@ def build_freshness_corroboration_findings(
     findings.extend(_build_entity_ambiguity_findings(entity_results))
 
     return findings
+
+
+def _build_orientation_findings(
+    orientation_results: list[OrientationSignals],
+) -> list[Finding]:
+    """Generates orientation signal findings from OrientationSignals objects across audited pages."""
+    findings: list[Finding] = []
+    if not orientation_results:
+        return findings
+
+    pa_pages = [
+        o for o in orientation_results if o.page_type in ("product", "article")
+    ]
+    total_pa = len(pa_pages)
+    idx = 1
+
+    # 1. Breadcrumb navigation check (per-category aggregation on product/article pages)
+    if total_pa > 0:
+        missing_breadcrumbs = [o for o in pa_pages if not o.has_breadcrumbs]
+        bc_count = len(missing_breadcrumbs)
+        if bc_count > 0:
+            sev: Severity = (
+                "high"
+                if bc_count >= ORIENTATION_ISSUE_HIGH_SEVERITY_PAGE_COUNT
+                else "medium"
+            )
+            findings.append(
+                Finding(
+                    id=f"F-ENG-{idx:03d}",
+                    title="Missing breadcrumb navigation",
+                    severity=sev,
+                    evidence=(
+                        f"{bc_count} of {total_pa} audited product/article pages lack"
+                        " breadcrumb navigation."
+                    ),
+                    suggested_action=SuggestedAction(
+                        summary=(
+                            "Add breadcrumb navigation (schema or visible text) to"
+                            " product and article pages."
+                        ),
+                        priority=sev,
+                    ),
+                    source_skill=SOURCE_SKILL_ENGAGEMENT,
+                    confidence="high",
+                )
+            )
+            idx += 1
+
+    # 2. Heading intent match check (per-category aggregation on product/article pages)
+    if total_pa > 0:
+        heading_mismatches = [
+            o for o in pa_pages if o.heading_matches_intent is False
+        ]
+        hm_count = len(heading_mismatches)
+        if hm_count > 0:
+            sev = (
+                "high"
+                if hm_count >= ORIENTATION_ISSUE_HIGH_SEVERITY_PAGE_COUNT
+                else "medium"
+            )
+            findings.append(
+                Finding(
+                    id=f"F-ENG-{idx:03d}",
+                    title="Heading does not match page intent",
+                    severity=sev,
+                    evidence=(
+                        f"{hm_count} of {total_pa} audited product/article pages have"
+                        " main headings (H1) that do not match page URL intent."
+                    ),
+                    suggested_action=SuggestedAction(
+                        summary=(
+                            "Ensure main H1 headings accurately reflect page purpose"
+                            " and match target URL intent."
+                        ),
+                        priority=sev,
+                    ),
+                    source_skill=SOURCE_SKILL_ENGAGEMENT,
+                    confidence="high",
+                )
+            )
+            idx += 1
+
+    # 3. Key facts visibility check (product pages only)
+    product_pages = [o for o in orientation_results if o.page_type == "product"]
+    total_prod = len(product_pages)
+    if total_prod > 0:
+        key_facts_missing = [
+            o
+            for o in product_pages
+            if o.key_facts_visible_without_interaction is False
+        ]
+        kf_count = len(key_facts_missing)
+        if kf_count > 0:
+            sev = (
+                "high"
+                if kf_count >= ORIENTATION_ISSUE_HIGH_SEVERITY_PAGE_COUNT
+                else "medium"
+            )
+            findings.append(
+                Finding(
+                    id=f"F-ENG-{idx:03d}",
+                    title="Key product facts hidden behind interaction",
+                    severity=sev,
+                    evidence=(
+                        f"{kf_count} of {total_prod} audited product pages do not"
+                        " display key facts (e.g. price) without user interaction."
+                    ),
+                    suggested_action=SuggestedAction(
+                        summary=(
+                            "Render core product attributes like price visibly on"
+                            " initial page load without requiring clicks."
+                        ),
+                        priority=sev,
+                    ),
+                    source_skill=SOURCE_SKILL_ENGAGEMENT,
+                    confidence="high",
+                )
+            )
+            idx += 1
+
+    # 4. On-page search box absence (site-wide aggregate signal)
+    missing_search = [o for o in orientation_results if not o.has_onpage_search]
+    search_count = len(missing_search)
+    if search_count > 0:
+        findings.append(
+            Finding(
+                id=f"F-ENG-{idx:03d}",
+                title="Missing on-page search functionality",
+                severity="medium",
+                evidence=(
+                    f"{search_count} of {len(orientation_results)} audited pages lack"
+                    " an on-page search box."
+                ),
+                suggested_action=SuggestedAction(
+                    summary=(
+                        "Provide an accessible on-page search input to assist user"
+                        " and AI crawler navigation."
+                    ),
+                    priority="medium",
+                ),
+                source_skill=SOURCE_SKILL_ENGAGEMENT,
+                confidence="low",
+            )
+        )
+
+    return findings
+
+
+def _build_mobile_perf_findings(
+    mobile_results: list[MobilePerfResult],
+) -> list[Finding]:
+    """Generates mobile performance proxy findings from MobilePerfResult objects.
+
+    Per SSOT §6.5, structural mobile performance proxies (viewport meta and HTML document weight)
+    are coarse signals capped at medium severity at most and never escalate to high.
+    """
+    findings: list[Finding] = []
+    if not mobile_results:
+        return findings
+
+    idx = 1
+    total_mobile = len(mobile_results)
+
+    # 1. Viewport meta tag missing (site-wide/template proxy, capped at medium)
+    missing_viewport = [m for m in mobile_results if not m.has_viewport_meta]
+    mv_count = len(missing_viewport)
+    if mv_count > 0:
+        findings.append(
+            Finding(
+                id=f"F-MOB-{idx:03d}",
+                title="Missing viewport meta tag",
+                severity="medium",
+                evidence=(
+                    f"Missing viewport meta tag on {mv_count} of {total_mobile} audited"
+                    " page(s)."
+                ),
+                suggested_action=SuggestedAction(
+                    summary=(
+                        "Add a standard <meta name='viewport'"
+                        " content='width=device-width, initial-scale=1'> tag."
+                    ),
+                    priority="medium",
+                ),
+                source_skill=SOURCE_SKILL_ENGAGEMENT,
+                confidence="high",
+            )
+        )
+        idx += 1
+
+    # 2. HTML page weight flagged (>500KB HTML payload proxy, capped at medium)
+    flagged_pages = [m for m in mobile_results if m.page_weight_flagged]
+    flag_count = len(flagged_pages)
+    if flag_count > 0:
+        findings.append(
+            Finding(
+                id=f"F-MOB-{idx:03d}",
+                title="Excessive HTML document weight",
+                severity="medium",
+                evidence=(
+                    "HTML document byte weight exceeded 500KB threshold on"
+                    f" {flag_count} of {total_mobile} audited page(s)."
+                ),
+                suggested_action=SuggestedAction(
+                    summary=(
+                        "Optimize HTML payload size by pruning inline scripts,"
+                        " styles, and bloated DOM elements."
+                    ),
+                    priority="medium",
+                ),
+                source_skill=SOURCE_SKILL_ENGAGEMENT,
+                confidence="low",
+            )
+        )
+
+    return findings
+
+
+def _build_entity_disambiguation_findings(
+    identity_results: list[EntityDisambiguationResult],
+) -> list[Finding]:
+    """Generates brand and category entity disambiguation findings.
+
+    Per SSOT §6.5, findings for identity-clarity-audit are capped at medium severity by default:
+    'capped at medium severity by default... this is a proactive/quality signal more than a hard defect'.
+    Severity never exceeds medium here regardless of page count or issue recurrence.
+    """
+    findings: list[Finding] = []
+    if not identity_results:
+        return findings
+
+    idx = 1
+
+    # 1. Generic brand name without disambiguating schema (capped at medium)
+    generic_unbound = [
+        r
+        for r in identity_results
+        if r.brand and r.brand.is_generic_name and not r.brand.has_disambiguating_schema
+    ]
+    gb_count = len(generic_unbound)
+    if gb_count > 0:
+        brand_names = list(
+            {r.brand.brand_name for r in generic_unbound if r.brand and r.brand.brand_name}
+        )
+        name_str = ", ".join(f"'{n}'" for n in brand_names) if brand_names else "brand"
+        findings.append(
+            Finding(
+                id=f"F-ID-{idx:03d}",
+                title="Generic brand name missing disambiguating schema",
+                severity="medium",
+                evidence=(
+                    f"Generic brand name {name_str} identified without"
+                    " disambiguating schema (sameAs, address, or foundingDate) on"
+                    f" {gb_count} audited page(s)."
+                ),
+                suggested_action=SuggestedAction(
+                    summary=(
+                        "Add disambiguating Organization JSON-LD properties (sameAs,"
+                        " address, foundingDate) to resolve entity ambiguity."
+                    ),
+                    priority="medium",
+                ),
+                source_skill=SOURCE_SKILL_IDENTITY,
+                confidence="high",
+            )
+        )
+        idx += 1
+
+    # 2. Product category relies solely on descriptive copy (capped at medium)
+    descriptive_copy_only = [
+        r
+        for r in identity_results
+        if r.category and r.category.relies_on_descriptive_copy_only
+    ]
+    dc_count = len(descriptive_copy_only)
+    product_pages = [r for r in identity_results if r.page_type == "product"]
+    total_prod = len(product_pages)
+    if dc_count > 0:
+        findings.append(
+            Finding(
+                id=f"F-ID-{idx:03d}",
+                title="Product category relies on unstructured marketing copy",
+                severity="medium",
+                evidence=(
+                    f"{dc_count} of {total_prod} audited product pages rely solely on"
+                    " descriptive marketing copy for category rather than"
+                    " structured schema or breadcrumbs."
+                ),
+                suggested_action=SuggestedAction(
+                    summary=(
+                        "Implement schema.org Product category properties or"
+                        " BreadcrumbList markup to explicitly define category"
+                        " structure."
+                    ),
+                    priority="medium",
+                ),
+                source_skill=SOURCE_SKILL_IDENTITY,
+                confidence="high",
+            )
+        )
+
+    return findings
+
+
+def build_engagement_and_identity_findings(
+    orientation_results: list[OrientationSignals],
+    mobile_results: list[MobilePerfResult],
+    identity_results: list[EntityDisambiguationResult],
+) -> list[Finding]:
+    """Combines findings from engagement-audit and identity-clarity-audit skills."""
+    findings: list[Finding] = []
+
+    findings.extend(_build_orientation_findings(orientation_results))
+    findings.extend(_build_mobile_perf_findings(mobile_results))
+    findings.extend(_build_entity_disambiguation_findings(identity_results))
+
+    return findings
+
 
