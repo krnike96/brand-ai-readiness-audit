@@ -1,0 +1,192 @@
+"""Crawl orchestration for the brand AI-readiness audit.
+
+Given a validated domain, fetches the homepage, discovers additional
+pages via ``robots_sitemap.py``, selects a bounded deterministic
+sample, and classifies each via ``page_classifier.py``.  Produces
+the shared crawled-page set that per-skill invocation (Step 19) will
+run against — no detection logic is invoked here.
+"""
+
+from __future__ import annotations
+
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+# ── sys.path wiring for hyphenated skill directories ─────────────
+_CRAWL_RENDER_SCRIPTS = (
+    Path(__file__).resolve().parent.parent.parent
+    / "crawl-render-audit"
+    / "scripts"
+)
+if str(_CRAWL_RENDER_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_CRAWL_RENDER_SCRIPTS))
+
+_SHARED_PARENT = Path(__file__).resolve().parent.parent.parent.parent
+if str(_SHARED_PARENT) not in sys.path:
+    sys.path.insert(0, str(_SHARED_PARENT))
+
+from robots_sitemap import (
+    SitemapResult,
+    audit_robots_and_sitemap,
+)
+
+from shared.http_client import FetchResult, HttpClient
+from shared.page_classifier import ClassificationResult, classify_page
+
+# ── Named constants ──────────────────────────────────────────────
+MAX_SAMPLE_PAGES: int = 15
+"""Maximum number of additional pages to sample beyond the homepage.
+
+Bounds runtime per SSOT §7.2 (90 s crawl budget) and the overall
+5-minute audit ceiling.  The homepage is always attempted separately
+and does not count against this cap.
+"""
+
+
+# ── Data classes ─────────────────────────────────────────────────
+@dataclass
+class CrawledPage:
+    """A single page that the crawl attempted to fetch."""
+
+    url: str
+    html: str
+    classification: ClassificationResult
+    fetch_status: str  # "ok" | "blocked" | "error" | "skipped_robots"
+
+
+@dataclass
+class CrawlResult:
+    """Aggregate output of a full site crawl."""
+
+    homepage: CrawledPage | None
+    sample_pages: list[CrawledPage] = field(default_factory=list)
+    sitemap_result: SitemapResult | None = None
+    status: str = "ok"  # "ok" | "partial"
+    reason: str | None = None
+
+
+# ── Internal helpers (SRP: one concern each) ─────────────────────
+def _normalise_domain(domain: str) -> str:
+    """Strip scheme and trailing slash from a domain-or-URL string."""
+    d = domain.strip()
+    if d.startswith("https://"):
+        d = d[len("https://"):]
+    elif d.startswith("http://"):
+        d = d[len("http://"):]
+    return d.rstrip("/")
+
+
+def _fetch_and_wrap(url: str, client: HttpClient) -> CrawledPage:
+    """Fetch a single URL and wrap the outcome in a ``CrawledPage``.
+
+    Never raises.  On any fetch failure the returned ``CrawledPage``
+    has ``html=""`` and its ``fetch_status`` reflects the failure mode
+    reported by ``HttpClient``.
+    """
+    result: FetchResult = client.fetch(url)
+
+    html = result.text or ""
+    fetch_status = result.status
+
+    classification = classify_page(html, url) if html else ClassificationResult(
+        page_type="unknown", confidence="low", signals_matched=[],
+    )
+
+    return CrawledPage(
+        url=url,
+        html=html,
+        classification=classification,
+        fetch_status=fetch_status,
+    )
+
+
+def _select_sample_urls(
+    discovered_urls: list[str],
+    *,
+    exclude_url: str,
+) -> list[str]:
+    """Select a deterministic bounded sample from discovered URLs.
+
+    Removes ``exclude_url`` (the homepage) if present in the list,
+    then takes the first ``MAX_SAMPLE_PAGES`` entries.  No
+    randomisation — determinism is an explicit rubric criterion.
+    """
+    filtered = [u for u in discovered_urls if u != exclude_url]
+    return filtered[:MAX_SAMPLE_PAGES]
+
+
+def _fetch_and_classify_pages(
+    urls: list[str],
+    client: HttpClient,
+) -> list[CrawledPage]:
+    """Fetch and classify each URL, tolerating per-page failures.
+
+    A single page's failure does not abort the loop — the failed page
+    is still recorded with its actual ``fetch_status``.
+    """
+    pages: list[CrawledPage] = []
+    for url in urls:
+        page = _fetch_and_wrap(url, client)
+        pages.append(page)
+    return pages
+
+
+# ── Public API ───────────────────────────────────────────────────
+def crawl_site(domain: str, client: HttpClient) -> CrawlResult:
+    """Crawl a site: homepage + bounded sample of discovered pages.
+
+    Parameters
+    ----------
+    domain:
+        A bare domain (e.g. ``"example.com"``) or a full URL.  The
+        homepage is always ``https://{domain}/`` after normalisation.
+    client:
+        Pre-constructed ``HttpClient`` — this module never creates its
+        own.
+
+    Returns
+    -------
+    CrawlResult
+        Always returns a well-formed result; never raises.  A totally
+        unreachable domain still produces a ``CrawlResult`` whose
+        ``homepage`` records the failure, ``sample_pages`` is empty,
+        and ``status`` is ``"partial"``.
+    """
+    # Normalise domain ──────────────────────────────────────
+    clean_domain = _normalise_domain(domain)
+    homepage_url = f"https://{clean_domain}/"
+
+    # 1. Fetch homepage (always attempted) ──────────────────
+    homepage = _fetch_and_wrap(homepage_url, client)
+
+    status = "ok"
+    reason: str | None = None
+
+    if homepage.fetch_status not in ("ok",):
+        status = "partial"
+        reason = f"Homepage fetch failed: status={homepage.fetch_status}"
+
+    # 2. Discover pages via robots/sitemap ──────────────────
+    sitemap_result = audit_robots_and_sitemap(clean_domain, client)
+
+    if sitemap_result.status == "partial":
+        status = "partial"
+        reason = sitemap_result.reason or "Sitemap discovery partial"
+
+    # 3. Select bounded sample ──────────────────────────────
+    sample_urls = _select_sample_urls(
+        sitemap_result.discovered_page_urls,
+        exclude_url=homepage_url,
+    )
+
+    # 4. Fetch + classify each sample page ──────────────────
+    sample_pages = _fetch_and_classify_pages(sample_urls, client)
+
+    return CrawlResult(
+        homepage=homepage,
+        sample_pages=sample_pages,
+        sitemap_result=sitemap_result,
+        status=status,
+        reason=reason,
+    )
