@@ -1,8 +1,9 @@
-# Implementation status (internal tracking, not agent-facing)
+# Implementation status (internal development tracking only)
 
-This document tracks what `run_audit.py` currently does versus what
-remains, for the development team's own reference — an invoking agent
-does not need to read this file to use the skill correctly.
+This document is purely for the development team's own history and
+is never read by an invoking agent — nothing here is referenced from
+SKILL.md. See `agent_notes.md` for the (much shorter) set of details
+actually relevant to using this skill.
 
 ## Done (Steps 17-20)
 - Entrypoint contract: subprocess + direct-import calling conventions,
@@ -16,16 +17,3 @@ does not need to read this file to use the skill correctly.
   worst-status-wins `audit_confidence` computation, final Pydantic schema
   validation (`AuditReport`), global wall-clock budget enforcement with
   crawl-phase check. The `_placeholder_notice` field has been removed.
-
-## Architectural Notes & Scope Limitations
-- Wall-clock budget enforcement checks elapsed time after crawling (`CRAWL_PHASE_BUDGET_SECONDS = 90`). If exceeded, skill invocation is skipped to avoid breaching the overall ceiling (`GLOBAL_AUDIT_BUDGET_SECONDS = 270`). Mid-skill-invocation cancellation is not implemented within `skill_invocation.py` internals.
-
-## Known environment constraints (from Adobe team briefing)
-- Grading environment is a sandboxed Python runtime; Playwright is
-  unlikely to be available, and a headless browser binary
-  (`render_capability.py`'s probe) should be expected to report
-  unavailable by default, not as an edge case.
-- Invocation mechanism (subprocess vs. direct import) was not
-  specified by Adobe; `run_audit.py` supports both.
-- Audit runtime target is < 5 minutes end-to-end (agent response
-  time, not narrowly target-site latency).
