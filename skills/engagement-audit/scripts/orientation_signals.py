@@ -127,6 +127,69 @@ GENERIC_OVERLAP_STOPWORDS: frozenset[str] = frozenset({
 })
 
 
+NON_DESCRIPTIVE_ID_PREFIXES: frozenset[str] = frozenset({
+    "article",
+    "articles",
+    "item",
+    "items",
+    "page",
+    "pages",
+    "product",
+    "products",
+    "post",
+    "posts",
+    "detail",
+    "details",
+    "story",
+    "stories",
+    "index",
+    "id",
+})
+
+
+def _extract_meaningful_url_words(segment: str) -> set[str]:
+    """Splits a URL path segment into meaningful words, filtering out
+    pure-numeric tokens and short filler words. Returns an empty set
+    if the segment yields no meaningful words at all (e.g. a bare
+    numeric/ID-style segment)."""
+    cleaned = re.sub(r"\.[a-zA-Z0-9]+$", "", segment)
+    tokens = re.split(r"[^a-zA-Z0-9]+", cleaned)
+
+    words: set[str] = set()
+    for token in tokens:
+        if token.isdigit():
+            continue
+        alpha_part = re.sub(r"\d+", "", token).lower()
+        if (
+            len(alpha_part) >= MIN_HEADING_WORD_LEN
+            and alpha_part not in NON_DESCRIPTIVE_ID_PREFIXES
+            and alpha_part not in GENERIC_OVERLAP_STOPWORDS
+        ):
+            words.add(alpha_part)
+
+    return words
+
+
+def _get_url_slug_words(url: str) -> set[str]:
+    """Extracts meaningful words from a URL's final path segment,
+    falling back to the second-to-last segment if the final segment
+    yields nothing meaningful (e.g. a numeric article-ID suffix like
+    /category/descriptive-title/article12345.ece) — a common, legitimate
+    URL pattern this check must not penalize."""
+    path_segments = [s for s in urlparse(url).path.split("/") if s]
+    if not path_segments:
+        return set()
+
+    last_words = _extract_meaningful_url_words(path_segments[-1])
+    if last_words:
+        return last_words
+
+    if len(path_segments) >= 2:
+        return _extract_meaningful_url_words(path_segments[-2])
+
+    return set()
+
+
 def _check_heading_clarity(soup: BeautifulSoup, url: str, page_type: str) -> bool | None:
     """Assesses H1 heading clarity against URL final path segment for product/article pages."""
     if page_type not in APPLICABLE_HEADING_PAGE_TYPES:
@@ -136,20 +199,13 @@ def _check_heading_clarity(soup: BeautifulSoup, url: str, page_type: str) -> boo
     if not h1_elem or not h1_elem.text or not h1_elem.text.strip():
         return False
 
-    parsed_url = urlparse(url)
-    url_slug = (parsed_url.path or "/").rstrip("/").split("/")[-1]
-    if not url_slug:
+    url_words = _get_url_slug_words(url)
+    if not url_words:
         return False
 
-    url_words = {
-        w.lower() for w in re.split(r"[^a-zA-Z0-9]+", url_slug) if len(w) >= MIN_HEADING_WORD_LEN
-    }
     h1_words = {
         w.lower() for w in re.split(r"[^a-zA-Z0-9]+", h1_elem.text) if len(w) >= MIN_HEADING_WORD_LEN
     }
-
-    if not url_words:
-        return False
 
     overlap = url_words & h1_words
     meaningful_overlap = overlap - GENERIC_OVERLAP_STOPWORDS

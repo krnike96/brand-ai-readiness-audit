@@ -121,3 +121,51 @@ def test_heading_clarity_generic_word_overlap_not_a_match() -> None:
 
     assert res.heading_matches_intent is False
 
+
+def test_heading_clarity_falls_back_when_last_segment_is_pure_id() -> None:
+    """URL with numeric/ID suffix falls back to second-to-last path segment for heading match."""
+    html = "<html><body><h1>Wireless Mouse Review: Full Breakdown</h1></body></html>"
+    classification = ClassificationResult(page_type="article", confidence="high")
+
+    res = audit_orientation_signals(
+        "https://example.com/category/wireless-mouse-review/article12345.ece", html, classification
+    )
+
+    assert res.heading_matches_intent is True
+
+
+def test_heading_clarity_last_segment_still_used_when_meaningful() -> None:
+    """URL with meaningful last path segment matches directly off last segment without fallback."""
+    html = "<html><body><h1>Wireless Mouse X200 Overview</h1></body></html>"
+    classification = ClassificationResult(page_type="product", confidence="high")
+
+    res = audit_orientation_signals(
+        "https://example.com/products/wireless-mouse-x200", html, classification
+    )
+
+    assert res.heading_matches_intent is True
+
+
+def test_heading_clarity_no_meaningful_words_anywhere_still_false() -> None:
+    """URL with no word overlap in last or second-to-last path segment returns False."""
+    html = "<html><body><h1>Completely Different Heading Title</h1></body></html>"
+    classification = ClassificationResult(page_type="article", confidence="high")
+
+    res = audit_orientation_signals(
+        "https://example.com/category/unrelated-topic-words/article12345.ece", html, classification
+    )
+
+    assert res.heading_matches_intent is False
+
+
+def test_heading_clarity_single_segment_url_no_fallback_possible() -> None:
+    """Single segment URL with bare numeric ID degrades gracefully to False."""
+    html = "<html><body><h1>Any Heading Here</h1></body></html>"
+    classification = ClassificationResult(page_type="article", confidence="high")
+
+    res = audit_orientation_signals(
+        "https://example.com/12345", html, classification
+    )
+
+    assert res.heading_matches_intent is False
+
