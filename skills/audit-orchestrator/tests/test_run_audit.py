@@ -1,43 +1,92 @@
 """Tests for skills/audit-orchestrator/scripts/run_audit.py."""
 
+from __future__ import annotations
+
 import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
-# Add skill scripts directory to sys.path to handle hyphenated folder names
+# Add skill scripts directory and project root to sys.path
 AO_SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
-if str(AO_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(AO_SCRIPTS_DIR))
+SKILLS_DIR = AO_SCRIPTS_DIR.parent.parent
+PROJECT_ROOT = SKILLS_DIR.parent
 
+_CRAWL_RENDER_SCRIPTS = SKILLS_DIR / "crawl-render-audit" / "scripts"
+_FRESHNESS_SCRIPTS = SKILLS_DIR / "freshness-corroboration" / "scripts"
+_ENGAGEMENT_SCRIPTS = SKILLS_DIR / "engagement-audit" / "scripts"
+_IDENTITY_SCRIPTS = SKILLS_DIR / "identity-clarity-audit" / "scripts"
+
+for _p in (
+    AO_SCRIPTS_DIR,
+    _CRAWL_RENDER_SCRIPTS,
+    _FRESHNESS_SCRIPTS,
+    _ENGAGEMENT_SCRIPTS,
+    _IDENTITY_SCRIPTS,
+    PROJECT_ROOT,
+):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from crawl_orchestration import CrawlResult
 from run_audit import run_audit, validate_url
+from skill_invocation import SiteSkillResults
 
 RUN_AUDIT_SCRIPT = str(AO_SCRIPTS_DIR / "run_audit.py")
 
 
 def test_valid_url_returns_schema_valid_report():
-    """Valid URL via run_audit() (import path) returns a dict with all required schema fields."""
-    report = run_audit("https://example.com")
+    """Valid URL via run_audit() returns a schema-valid report matching AuditReport."""
+    mock_crawl = CrawlResult(homepage=None, sample_pages=[], sitemap_result=None, status="ok")
+    mock_site_res = SiteSkillResults(per_page=[], legacy_url_discovery=None)
+
+    with (
+        patch("run_audit.crawl_site", return_value=mock_crawl) as p_crawl,
+        patch("run_audit.run_all_skills", return_value=mock_site_res) as p_skills,
+    ):
+        report = run_audit("https://example.com")
+
+        p_crawl.assert_called_once()
+        p_skills.assert_called_once()
 
     assert isinstance(report, dict)
     assert report["site"] == "https://example.com"
     assert isinstance(report["audited_at"], str)
     assert len(report["audited_at"]) > 0
     assert isinstance(report["summary"], dict)
-    assert report["summary"]["total_findings"] == 0
-    assert report["summary"]["critical"] == 0
-    assert report["summary"]["high"] == 0
-    assert report["summary"]["medium"] == 0
+    assert "total_findings" in report["summary"]
+    assert "critical" in report["summary"]
+    assert "high" in report["summary"]
+    assert "medium" in report["summary"]
     assert isinstance(report["findings"], list)
-    assert len(report["findings"]) == 0
     assert isinstance(report["audit_confidence"], str)
     assert isinstance(report["skills_run"], list)
+    assert "_placeholder_notice" not in report
+
+
+def test_crawl_phase_budget_exceeded_skips_skills():
+    """When crawl duration exceeds CRAWL_PHASE_BUDGET_SECONDS, skip run_all_skills."""
+    mock_crawl = CrawlResult(homepage=None, sample_pages=[], sitemap_result=None, status="ok")
+
+    with (
+        patch("run_audit.crawl_site", return_value=mock_crawl),
+        patch("run_audit.time.monotonic", side_effect=[0.0, 100.0]),
+        patch("run_audit.run_all_skills") as mock_run_all_skills,
+    ):
+        report = run_audit("https://example.com")
+
+        mock_run_all_skills.assert_not_called()
+
+    assert report["audit_confidence"] == "low"
+    assert report["findings"] == []
+    assert report["skills_run"] == []
 
 
 def test_validate_url_no_scheme_raises_valueerror():
-    """Invalid URL (no scheme but looks like a path) raises ValueError with clear message."""
+    """Invalid URL scheme raises ValueError with clear message."""
     with pytest.raises(ValueError, match="scheme"):
         validate_url("ftp://example.com")
 
@@ -54,18 +103,19 @@ def test_cli_success_path_subprocess():
         [sys.executable, RUN_AUDIT_SCRIPT, "https://example.com"],
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=30,
+        check=False,
     )
 
     assert result.returncode == 0
     assert result.stderr.strip() == ""
 
-    # stdout must be valid JSON and nothing else
     report = json.loads(result.stdout)
     assert isinstance(report, dict)
     assert report["site"] == "https://example.com"
     assert "summary" in report
     assert "findings" in report
+    assert "_placeholder_notice" not in report
 
 
 def test_cli_failure_invalid_url_subprocess():
@@ -75,6 +125,7 @@ def test_cli_failure_invalid_url_subprocess():
         capture_output=True,
         text=True,
         timeout=10,
+        check=False,
     )
 
     assert result.returncode == 1
@@ -90,6 +141,7 @@ def test_cli_no_argument_graceful_failure():
         capture_output=True,
         text=True,
         timeout=10,
+        check=False,
     )
 
     assert result.returncode == 1

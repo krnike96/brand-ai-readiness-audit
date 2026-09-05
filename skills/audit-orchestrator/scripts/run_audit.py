@@ -17,9 +17,51 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import datetime, timezone
+import time
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+
+# sys.path wiring for hyphenated directories and shared modules
+AO_SCRIPTS_DIR = Path(__file__).resolve().parent
+SKILLS_DIR = AO_SCRIPTS_DIR.parent.parent
+PROJECT_ROOT = SKILLS_DIR.parent
+
+_CRAWL_RENDER_SCRIPTS = SKILLS_DIR / "crawl-render-audit" / "scripts"
+_FRESHNESS_SCRIPTS = SKILLS_DIR / "freshness-corroboration" / "scripts"
+_ENGAGEMENT_SCRIPTS = SKILLS_DIR / "engagement-audit" / "scripts"
+_IDENTITY_SCRIPTS = SKILLS_DIR / "identity-clarity-audit" / "scripts"
+
+for _p in (
+    AO_SCRIPTS_DIR,
+    _CRAWL_RENDER_SCRIPTS,
+    _FRESHNESS_SCRIPTS,
+    _ENGAGEMENT_SCRIPTS,
+    _IDENTITY_SCRIPTS,
+    PROJECT_ROOT,
+):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from crawl_orchestration import crawl_site
+from legacy_url_discovery import (  # type: ignore[import-not-found]
+    LegacyDiscoveryResult,
+)
+from report_aggregation import (
+    CRAWL_PHASE_BUDGET_SECONDS,
+    assemble_final_report,
+    compute_audit_confidence,
+    deduplicate_findings,
+)
+from report_builder import (
+    build_crawl_render_findings,
+    build_engagement_and_identity_findings,
+    build_freshness_corroboration_findings,
+)
+from robots_sitemap import SitemapResult  # type: ignore[import-not-found]
+from skill_invocation import SiteSkillResults, run_all_skills
+
+from shared.http_client import HttpClient
 
 DEFAULT_SCHEME = "https"
 
@@ -57,51 +99,126 @@ def validate_url(url: str) -> str:
     return cleaned
 
 
-def _current_utc_iso() -> str:
-    """Returns the current UTC time as an ISO 8601 string."""
-    return datetime.now(tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+def _domain_from_url(url: str) -> str:
+    """Extracts netloc domain from a validated URL."""
+    return urlparse(url).netloc
+
+
+def _build_skills_run_summary(site_results: SiteSkillResults) -> list[dict[str, Any]]:
+    """Builds a summary list of the 4 skills and their execution status."""
+    skill_attrs = {
+        "crawl-render-audit": ["render_diff", "schema_extraction"],
+        "freshness-corroboration": ["entity_corroboration", "fact_consistency"],
+        "engagement-audit": ["orientation", "mobile_perf"],
+        "identity-clarity-audit": ["entity_disambiguation"],
+    }
+
+    summary: list[dict[str, Any]] = []
+
+    for skill_name, attrs in skill_attrs.items():
+        status = "ok"
+        if not site_results.per_page:
+            status = "partial"
+        else:
+            for page in site_results.per_page:
+                for attr in attrs:
+                    res = getattr(page, attr, None)
+                    if res is None or getattr(res, "status", None) != "ok":
+                        status = "partial"
+                        break
+                if status == "partial":
+                    break
+
+        if skill_name == "freshness-corroboration" and status == "ok":
+            leg = site_results.legacy_url_discovery
+            if leg is None or getattr(leg, "status", None) != "ok":
+                status = "partial"
+
+        summary.append({"skill": skill_name, "status": status})
+
+    return summary
 
 
 def run_audit(url: str) -> dict[str, Any]:
     """Runs a full brand AI-readiness audit against the given URL.
 
     Returns a dict matching the fixed report schema (see
-    ``references/report_schema.json``). This is currently a placeholder
-    implementation — full crawl orchestration, per-skill invocation,
-    and finding aggregation are implemented in subsequent steps
-    (tracked in ``references/procedure_notes.md``). This placeholder
-    still returns a schema-valid, honest report: zero findings, and a
-    status field explicitly stating orchestration is incomplete,
-    rather than fabricating results or crashing.
+    ``references/report_schema.json``).
     """
     validated_url = validate_url(url)
+    domain = _domain_from_url(validated_url)
+    start_time = time.monotonic()
 
-    # PLACEHOLDER: real crawl + per-skill invocation + aggregation
-    # land in Steps 18-20. This intentionally returns a minimal,
-    # honest, schema-valid report so the entrypoint contract itself
-    # (subprocess + import calling conventions, stdout discipline,
-    # exit codes) is fully working and testable now.
-    return {
-        "site": validated_url,
-        "audited_at": _current_utc_iso(),
-        "summary": {"total_findings": 0, "critical": 0, "high": 0, "medium": 0},
-        "findings": [],
-        "audit_confidence": "low",
-        "skills_run": [],
-        "_placeholder_notice": (
-            "Orchestration not yet implemented — see references/"
-            "procedure_notes.md. This is a scaffolding response, not "
-            "a real audit result."
-        ),
-    }
+    client = HttpClient()
+    crawl_result = crawl_site(domain, client)
+
+    elapsed = time.monotonic() - start_time
+    if elapsed > CRAWL_PHASE_BUDGET_SECONDS:
+        # Crawl alone blew its budget — skip skill invocation entirely,
+        # return an honest, low-confidence report rather than risk
+        # exceeding global ceiling.
+        return assemble_final_report(
+            validated_url,
+            findings=[],
+            audit_confidence="low",
+            skills_run=[],
+        )
+
+    site_results = run_all_skills(crawl_result, client)
+
+    render_diff_results = [
+        p.render_diff for p in site_results.per_page if p.render_diff is not None
+    ]
+    schema_results = [
+        p.schema_extraction for p in site_results.per_page if p.schema_extraction is not None
+    ]
+    entity_results = [
+        p.entity_corroboration for p in site_results.per_page if p.entity_corroboration is not None
+    ]
+    fact_results = [
+        p.fact_consistency for p in site_results.per_page if p.fact_consistency is not None
+    ]
+    orientation_results = [
+        p.orientation for p in site_results.per_page if p.orientation is not None
+    ]
+    mobile_results = [
+        p.mobile_perf for p in site_results.per_page if p.mobile_perf is not None
+    ]
+    identity_results = [
+        p.entity_disambiguation for p in site_results.per_page if p.entity_disambiguation is not None
+    ]
+
+    sitemap_result = crawl_result.sitemap_result or SitemapResult(
+        robots_txt_present=False, robots_txt_url=None, status="partial"
+    )
+    legacy_result = site_results.legacy_url_discovery or LegacyDiscoveryResult(
+        status="partial"
+    )
+
+    all_findings = (
+        build_crawl_render_findings(
+            validated_url, sitemap_result, render_diff_results, schema_results
+        )
+        + build_freshness_corroboration_findings(
+            legacy_result, entity_results, fact_results
+        )
+        + build_engagement_and_identity_findings(
+            orientation_results, mobile_results, identity_results
+        )
+    )
+
+    deduped = deduplicate_findings(all_findings)
+    confidence = compute_audit_confidence(site_results)
+    skills_run = _build_skills_run_summary(site_results)
+
+    return assemble_final_report(validated_url, deduped, confidence, skills_run)
 
 
 def main() -> int:
     """CLI entrypoint. Prints ONLY the JSON report to stdout.
 
-    Exit code 0 on success (even a placeholder result is a success at
-    this stage), 1 on invalid input or an unhandled error, with the
-    error message on stderr, never stdout.
+    Exit code 0 on success, 1 on invalid input or an unhandled error,
+    with the error message on stderr, never stdout.
     """
     if len(sys.argv) < 2:
         print("Error: missing required URL argument.", file=sys.stderr)
