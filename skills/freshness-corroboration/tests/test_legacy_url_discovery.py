@@ -251,3 +251,65 @@ def test_wayback_slow_fetch_bounded_by_sub_timeout() -> None:
     assert res.status == "partial"
     assert "timed out" in (res.reason or "")
 
+
+def test_total_discovered_count_over_cap() -> None:
+    """total_discovered_count reflects pre-truncation count (75) when candidate cap (50) is enforced."""
+    client = MagicMock(spec=HttpClient)
+    sitemap_urls = [f"https://example.com/orphan{i}" for i in range(75)]
+    sitemap_res = SitemapResult(
+        robots_txt_present=True,
+        robots_txt_url="https://example.com/robots.txt",
+        discovered_page_urls=sitemap_urls,
+    )
+    current_nav_links: list[str] = []
+
+    res = discover_legacy_urls("example.com", client, sitemap_res, current_nav_links)
+
+    assert res.status == "ok"
+    assert res.tier_used == "sitemap_orphan"
+    assert len(res.candidates) == 50
+    assert res.total_discovered_count == 75
+
+
+def test_total_discovered_count_under_cap() -> None:
+    """total_discovered_count equals len(candidates) when count is under cap."""
+    client = MagicMock(spec=HttpClient)
+    sitemap_urls = [f"https://example.com/orphan{i}" for i in range(10)]
+    sitemap_res = SitemapResult(
+        robots_txt_present=True,
+        robots_txt_url="https://example.com/robots.txt",
+        discovered_page_urls=sitemap_urls,
+    )
+    current_nav_links: list[str] = []
+
+    res = discover_legacy_urls("example.com", client, sitemap_res, current_nav_links)
+
+    assert res.status == "ok"
+    assert res.tier_used == "sitemap_orphan"
+    assert len(res.candidates) == 10
+    assert res.total_discovered_count == 10
+
+
+def test_total_discovered_count_tier4_defaults_to_zero() -> None:
+    """total_discovered_count defaults to 0 on Tier 4 (no evidence discoverable)."""
+    client = MagicMock(spec=HttpClient)
+    client.fetch.return_value = FetchResult(
+        status="ok",
+        url="http://web.archive.org/cdx/search/cdx?url=example.com/*",
+        status_code=200,
+        text="[]",
+    )
+
+    sitemap_res = SitemapResult(
+        robots_txt_present=True,
+        robots_txt_url=None,
+        discovered_page_urls=[],
+    )
+    current_nav_links: list[str] = []
+
+    res = discover_legacy_urls("example.com", client, sitemap_res, current_nav_links)
+
+    assert res.status == "partial"
+    assert res.candidates == []
+    assert res.total_discovered_count == 0
+

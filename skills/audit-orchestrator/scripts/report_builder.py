@@ -26,26 +26,36 @@ IDENTITY_SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "identity
 if str(IDENTITY_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(IDENTITY_SCRIPTS_DIR))
 
-from entity_corroborator import (  # type: ignore[import-not-found]
+from entity_corroborator import (  # type: ignore[import-not-found, import-untyped]
     EntityCorroborationResult,
     FreshnessSignal,
     SameAsCheck,
 )
-from entity_disambiguation import (
-    EntityDisambiguationResult,  # type: ignore[import-not-found]
+from entity_disambiguation import (  # type: ignore[import-not-found, import-untyped]
+    EntityDisambiguationResult,
 )
-from extract_schema import SchemaExtractionResult  # type: ignore[import-not-found]
-from fact_consistency import (  # type: ignore[import-not-found]
+from extract_schema import (  # type: ignore[import-not-found, import-untyped]
+    SchemaExtractionResult,
+)
+from fact_consistency import (  # type: ignore[import-not-found, import-untyped]
     FactComparison,
     FactConsistencyResult,
 )
-from legacy_url_discovery import (  # type: ignore[import-not-found]
+from legacy_url_discovery import (  # type: ignore[import-not-found, import-untyped]
     LegacyDiscoveryResult,
 )
-from mobile_perf_check import MobilePerfResult  # type: ignore[import-not-found]
-from orientation_signals import OrientationSignals  # type: ignore[import-not-found]
-from render_diff import RenderDiffResult  # type: ignore[import-not-found]
-from robots_sitemap import SitemapResult  # type: ignore[import-not-found]
+from mobile_perf_check import (  # type: ignore[import-not-found, import-untyped]
+    MobilePerfResult,
+)
+from orientation_signals import (  # type: ignore[import-not-found, import-untyped]
+    OrientationSignals,
+)
+from render_diff import (  # type: ignore[import-not-found, import-untyped]
+    RenderDiffResult,
+)
+from robots_sitemap import (  # type: ignore[import-not-found, import-untyped]
+    SitemapResult,
+)
 
 SOURCE_SKILL_CRAWL_RENDER = "crawl-render-audit"
 SCHEMA_MISSING_HIGH_SEVERITY_THRESHOLD = 0.50
@@ -257,14 +267,27 @@ def _build_legacy_url_findings(legacy_result: LegacyDiscoveryResult) -> list[Fin
     count = len(legacy_result.candidates)
     tier = legacy_result.tier_used or "unknown_tier"
 
+    if legacy_result.total_discovered_count > count:
+        evidence = (
+            f"Found {legacy_result.total_discovered_count} legacy URL(s) still "
+            f"reachable and absent from current navigation, discovered via "
+            f"{tier} (showing first {count})."
+        )
+    else:
+        evidence = (
+            f"Found {legacy_result.total_discovered_count} legacy URL(s) still "
+            f"reachable and absent from current navigation, discovered via "
+            f"{tier}."
+        )
+
     findings.append(
         Finding(
             id="F-STALE-001",
             title="Reachable legacy URLs detected",
             severity="medium",
-            evidence=f"Found {count} legacy URL(s) still reachable and absent from current navigation, discovered via {tier}.",
+            evidence=evidence,
             suggested_action=SuggestedAction(
-                summary=f"Implement 301 redirects or deprecate the {count} legacy URL(s) discovered via {tier}.",
+                summary=f"Implement 301 redirects or deprecate the {legacy_result.total_discovered_count} legacy URL(s) discovered via {tier}.",
                 priority="medium",
             ),
             source_skill=SOURCE_SKILL_FRESHNESS,

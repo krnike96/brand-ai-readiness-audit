@@ -15,7 +15,9 @@ _CRA_SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "crawl-render
 if str(_CRA_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_CRA_SCRIPTS_DIR))
 
-from robots_sitemap import SitemapResult  # type: ignore[import-not-found]
+from robots_sitemap import (  # type: ignore[import-not-found, import-untyped]
+    SitemapResult,
+)
 
 MAX_LEGACY_CANDIDATES: int = 50
 WAYBACK_SUB_TIMEOUT_SECONDS: float = 5.0
@@ -40,6 +42,7 @@ class LegacyDiscoveryResult:
 
     candidates: list[LegacyUrlCandidate] = field(default_factory=list)
     tier_used: str | None = None  # "sitemap_orphan" | "internal_link_orphan" | "wayback" | None
+    total_discovered_count: int = 0
     status: str = "ok"  # "ok" | "partial"
     reason: str | None = None
 
@@ -198,6 +201,7 @@ def discover_legacy_urls(
             return LegacyDiscoveryResult(
                 candidates=t1_candidates[:MAX_LEGACY_CANDIDATES],
                 tier_used="sitemap_orphan",
+                total_discovered_count=len(t1_candidates),
                 status="ok",
                 reason=None,
             )
@@ -208,6 +212,7 @@ def discover_legacy_urls(
             return LegacyDiscoveryResult(
                 candidates=t2_candidates[:MAX_LEGACY_CANDIDATES],
                 tier_used="internal_link_orphan",
+                total_discovered_count=len(t2_candidates),
                 status="ok",
                 reason=None,
             )
@@ -218,6 +223,7 @@ def discover_legacy_urls(
             return LegacyDiscoveryResult(
                 candidates=[],
                 tier_used=None,
+                total_discovered_count=0,
                 status="partial",
                 reason=t3_err,
             )
@@ -226,6 +232,7 @@ def discover_legacy_urls(
             return LegacyDiscoveryResult(
                 candidates=t3_candidates[:MAX_LEGACY_CANDIDATES],
                 tier_used="wayback",
+                total_discovered_count=len(t3_candidates),
                 status="ok",
                 reason=None,
             )
@@ -234,6 +241,7 @@ def discover_legacy_urls(
         return LegacyDiscoveryResult(
             candidates=[],
             tier_used=None,
+            total_discovered_count=0,
             status="partial",
             reason=NO_EVIDENCE_REASON,
         )

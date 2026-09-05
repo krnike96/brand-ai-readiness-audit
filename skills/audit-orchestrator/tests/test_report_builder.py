@@ -290,6 +290,7 @@ def test_legacy_url_candidates_found_medium_finding():
     legacy_res = LegacyDiscoveryResult(
         status="ok",
         tier_used="sitemap_orphan",
+        total_discovered_count=2,
         candidates=[
             LegacyUrlCandidate(url="https://example.com/old1", source="sitemap_orphan"),
             LegacyUrlCandidate(url="https://example.com/old2", source="sitemap_orphan"),
@@ -475,6 +476,7 @@ def test_build_freshness_corroboration_findings_end_to_end():
     legacy_res = LegacyDiscoveryResult(
         status="ok",
         tier_used="sitemap_orphan",
+        total_discovered_count=1,
         candidates=[LegacyUrlCandidate(url="https://example.com/old", source="sitemap_orphan")],
     )
     entity_results = [
@@ -779,4 +781,49 @@ def test_build_engagement_and_identity_findings_end_to_end():
     assert len(findings) == 3
     finding_ids = [f.id for f in findings]
     assert finding_ids == ["F-ENG-001", "F-MOB-001", "F-ID-001"]
+
+
+def test_legacy_url_evidence_shows_showing_first_when_over_cap():
+    """Evidence shows '(showing first 50)' when total_discovered_count > len(candidates)."""
+    candidates = [
+        LegacyUrlCandidate(url=f"https://example.com/old{i}", source="sitemap_orphan")
+        for i in range(50)
+    ]
+    legacy_res = LegacyDiscoveryResult(
+        status="ok",
+        tier_used="sitemap_orphan",
+        total_discovered_count=120,
+        candidates=candidates,
+    )
+    findings = build_freshness_corroboration_findings(legacy_res, [], [])
+
+    stale_findings = [f for f in findings if f.id.startswith("F-STALE-")]
+    assert len(stale_findings) == 1
+    evidence = stale_findings[0].evidence
+    assert "120 legacy URL(s)" in evidence
+    assert "(showing first 50)" in evidence
+    summary = stale_findings[0].suggested_action.summary
+    assert "120" in summary
+    assert "50" not in summary
+
+
+def test_legacy_url_evidence_does_not_show_showing_first_when_under_cap():
+    """Evidence does NOT show '(showing first N)' when total_discovered_count <= len(candidates)."""
+    candidates = [
+        LegacyUrlCandidate(url=f"https://example.com/old{i}", source="sitemap_orphan")
+        for i in range(12)
+    ]
+    legacy_res = LegacyDiscoveryResult(
+        status="ok",
+        tier_used="sitemap_orphan",
+        total_discovered_count=12,
+        candidates=candidates,
+    )
+    findings = build_freshness_corroboration_findings(legacy_res, [], [])
+
+    stale_findings = [f for f in findings if f.id.startswith("F-STALE-")]
+    assert len(stale_findings) == 1
+    evidence = stale_findings[0].evidence
+    assert "12 legacy URL(s)" in evidence
+    assert "showing first" not in evidence
 
