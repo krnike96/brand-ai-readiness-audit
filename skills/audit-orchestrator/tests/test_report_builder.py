@@ -25,9 +25,12 @@ from legacy_url_discovery import LegacyDiscoveryResult, LegacyUrlCandidate
 from mobile_perf_check import MobilePerfResult
 from orientation_signals import OrientationSignals
 from render_diff import RenderDiffResult
+from crawl_orchestration import CrawledPage, CrawlResult
 from report_builder import (
+    CRAWL_BLOCKED_FINDING_ID,
     Finding,
     SuggestedAction,
+    _build_crawl_access_findings,
     build_crawl_render_findings,
     build_engagement_and_identity_findings,
     build_freshness_corroboration_findings,
@@ -826,4 +829,66 @@ def test_legacy_url_evidence_does_not_show_showing_first_when_under_cap():
     evidence = stale_findings[0].evidence
     assert "12 legacy URL(s)" in evidence
     assert "showing first" not in evidence
+
+
+def test_crawl_access_findings_skipped_robots():
+    """Homepage skipped_robots -> one F-ACCESS-001 finding, severity='critical', evidence mentions robots.txt specifically."""
+    homepage = CrawledPage(
+        url="https://example.com/",
+        html="",
+        classification=None,  # type: ignore[arg-type]
+        fetch_status="skipped_robots",
+    )
+    crawl_res = CrawlResult(homepage=homepage, status="partial")
+    findings = _build_crawl_access_findings(crawl_res)
+
+    assert len(findings) == 1
+    f = findings[0]
+    assert f.id == CRAWL_BLOCKED_FINDING_ID
+    assert f.severity == "critical"
+    assert f.source_skill == "crawl-render-audit"
+    assert f.confidence == "high"
+    assert "robots.txt was unreachable or blocked" in f.evidence
+    assert "robots.txt" in f.suggested_action.summary
+
+
+def test_crawl_access_findings_generic_error():
+    """Homepage error/other non-ok status -> one finding, evidence uses generic unreachable phrasing."""
+    homepage = CrawledPage(
+        url="https://example.com/",
+        html="",
+        classification=None,  # type: ignore[arg-type]
+        fetch_status="error",
+    )
+    crawl_res = CrawlResult(homepage=homepage, status="partial")
+    findings = _build_crawl_access_findings(crawl_res)
+
+    assert len(findings) == 1
+    f = findings[0]
+    assert f.id == CRAWL_BLOCKED_FINDING_ID
+    assert f.severity == "critical"
+    assert "could not be reached (status: error)" in f.evidence
+    assert "robots.txt was unreachable" not in f.evidence
+
+
+def test_crawl_access_findings_homepage_ok_no_finding():
+    """Homepage fetch_status == 'ok' -> no finding."""
+    homepage = CrawledPage(
+        url="https://example.com/",
+        html="<html></html>",
+        classification=None,  # type: ignore[arg-type]
+        fetch_status="ok",
+    )
+    crawl_res = CrawlResult(homepage=homepage, status="ok")
+    findings = _build_crawl_access_findings(crawl_res)
+
+    assert len(findings) == 0
+
+
+def test_crawl_access_findings_homepage_none_no_finding():
+    """homepage is None -> no finding, no crash."""
+    crawl_res = CrawlResult(homepage=None, status="partial")
+    findings = _build_crawl_access_findings(crawl_res)
+
+    assert len(findings) == 0
 

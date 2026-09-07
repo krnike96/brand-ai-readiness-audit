@@ -26,6 +26,7 @@ IDENTITY_SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "identity
 if str(IDENTITY_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(IDENTITY_SCRIPTS_DIR))
 
+from crawl_orchestration import CrawlResult
 from entity_corroborator import (  # type: ignore[import-not-found, import-untyped]
     EntityCorroborationResult,
     FreshnessSignal,
@@ -57,6 +58,7 @@ from robots_sitemap import (  # type: ignore[import-not-found, import-untyped]
     SitemapResult,
 )
 
+CRAWL_BLOCKED_FINDING_ID = "F-ACCESS-001"
 SOURCE_SKILL_CRAWL_RENDER = "crawl-render-audit"
 SCHEMA_MISSING_HIGH_SEVERITY_THRESHOLD = 0.50
 HEURISTIC_CORROBORATION_PAGE_THRESHOLD = 2
@@ -85,6 +87,68 @@ class Finding(BaseModel):
     suggested_action: SuggestedAction
     source_skill: str
     confidence: Literal["high", "low"]
+
+
+def _build_crawl_access_findings(crawl_result: CrawlResult) -> list[Finding]:
+    """Flags when the homepage itself could not be accessed at all —
+    e.g. robots.txt blocked/unreachable, or the domain itself failed
+    to resolve — distinct from any per-skill detection finding, since
+    none of the 4 skills can produce evidence about a page they never
+    received.
+
+    This is deliberately its own finding category rather than folded
+    into crawl-render-audit's F-ROB- findings: F-ROB- findings describe
+    problems *derived from* robots.txt/sitemap content that WAS
+    successfully read; this finding describes the case where nothing
+    could be read at all, which is a stronger, more fundamental
+    signal and needs to be visible even when every other check has
+    nothing to say.
+    """
+    homepage = crawl_result.homepage
+    if homepage is None or homepage.fetch_status == "ok":
+        return []
+
+    if homepage.fetch_status == "skipped_robots":
+        evidence = (
+            f"The homepage ({homepage.url}) could not be crawled: "
+            f"robots.txt was unreachable or blocked (e.g. by a WAF or "
+            f"anti-bot challenge), and per this audit's fail-safe "
+            f"policy, the domain was treated as fully disallowed for "
+            f"this run rather than risk crawling against its wishes. "
+            f"No other checks in this audit could be run against this "
+            f"site as a result."
+        )
+        suggestion = (
+            "Confirm robots.txt itself is reachable to automated "
+            "clients (not blocked by the same WAF/anti-bot protection "
+            "guarding the rest of the site) — a robots.txt that "
+            "cannot be fetched at all makes the entire site "
+            "unreadable to compliant crawlers and AI assistants "
+            "alike, not just to this audit."
+        )
+    else:
+        evidence = (
+            f"The homepage ({homepage.url}) could not be reached "
+            f"(status: {homepage.fetch_status}). No other checks in "
+            f"this audit could be run against this site as a result."
+        )
+        suggestion = (
+            "Confirm the site is reachable over HTTPS from outside "
+            "networks and does not block or challenge automated, "
+            "well-behaved crawlers at the network or WAF level."
+        )
+
+    return [
+        Finding(
+            id=CRAWL_BLOCKED_FINDING_ID,
+            title="Site could not be crawled",
+            severity="critical",
+            evidence=evidence,
+            suggested_action=SuggestedAction(summary=suggestion, priority="critical"),
+            source_skill="crawl-render-audit",
+            confidence="high",
+        )
+    ]
 
 
 def _build_robots_findings(sitemap_result: SitemapResult) -> list[Finding]:

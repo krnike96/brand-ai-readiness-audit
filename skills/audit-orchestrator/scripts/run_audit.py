@@ -54,6 +54,7 @@ from report_aggregation import (
     deduplicate_findings,
 )
 from report_builder import (
+    _build_crawl_access_findings,
     build_crawl_render_findings,
     build_engagement_and_identity_findings,
     build_freshness_corroboration_findings,
@@ -151,6 +152,18 @@ def run_audit(url: str) -> dict[str, Any]:
 
     client = HttpClient()
     crawl_result = crawl_site(domain, client)
+
+    access_findings = _build_crawl_access_findings(crawl_result)
+    if access_findings:
+        empty_site_results = SiteSkillResults()
+        confidence = compute_audit_confidence(empty_site_results)
+        skills_run = _build_skills_run_summary(empty_site_results)
+        return assemble_final_report(
+            validated_url,
+            findings=access_findings,
+            audit_confidence=confidence,
+            skills_run=skills_run,
+        )
 
     elapsed = time.monotonic() - start_time
     if elapsed > CRAWL_PHASE_BUDGET_SECONDS:

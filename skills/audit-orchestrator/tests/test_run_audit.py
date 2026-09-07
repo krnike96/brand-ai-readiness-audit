@@ -148,3 +148,33 @@ def test_cli_no_argument_graceful_failure():
     assert result.stdout.strip() == ""
     assert len(result.stderr.strip()) > 0
     assert "url" in result.stderr.lower() or "usage" in result.stderr.lower()
+
+
+def test_homepage_inaccessible_emits_f_access_001_and_skips_skills():
+    """End-to-end: homepage skipped_robots emits F-ACCESS-001 finding, severity='critical', and skips run_all_skills."""
+    from crawl_orchestration import CrawledPage
+
+    homepage = CrawledPage(
+        url="https://example.com/",
+        html="",
+        classification=None,  # type: ignore[arg-type]
+        fetch_status="skipped_robots",
+    )
+    mock_crawl = CrawlResult(homepage=homepage, status="partial")
+
+    with patch("run_audit.crawl_site", return_value=mock_crawl) as mock_crawl_site:
+        with patch("run_audit.run_all_skills") as mock_run_all_skills:
+            report = run_audit("https://example.com")
+
+            mock_crawl_site.assert_called_once()
+            mock_run_all_skills.assert_not_called()
+
+            assert report["site"] == "https://example.com"
+            assert report["summary"]["total_findings"] == 1
+            assert report["summary"]["critical"] == 1
+            findings = report["findings"]
+            assert len(findings) == 1
+            assert findings[0]["id"] == "F-ACCESS-001"
+            assert findings[0]["severity"] == "critical"
+            assert "robots.txt was unreachable" in findings[0]["evidence"]
+

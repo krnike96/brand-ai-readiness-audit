@@ -1,0 +1,14 @@
+# Zip packaging exclusions for submission deliverable
+# Reference file documenting exact patterns excluded from submission zip
+
+.venv/
+*/tests/*
+*/fixtures/*
+field-research/
+__pycache__/
+*.pyc
+.pytest_cache/
+.git/
+requirements-dev.txt
+skills/audit-orchestrator/references/procedure_notes.md
+.DS_Store
