@@ -739,6 +739,28 @@ def _build_entity_disambiguation_findings(
 
     idx = 1
 
+    # 0. Total absence of Organization/Brand schema on homepage (capped at medium)
+    home_pages = [r for r in identity_results if r.page_type == "home"]
+    if home_pages and not any(r.has_any_organization_schema for r in home_pages):
+        findings.append(
+            Finding(
+                id=f"F-ID-{idx:03d}",
+                title="No Organization/Brand structured data found",
+                severity="medium",
+                evidence="No Organization or Brand-typed JSON-LD schema was found on the homepage.",
+                suggested_action=SuggestedAction(
+                    summary=(
+                        "Add Organization JSON-LD schema (name, sameAs, address, foundingDate)"
+                        " to the homepage to establish a clear, disambiguated brand identity."
+                    ),
+                    priority="medium",
+                ),
+                source_skill=SOURCE_SKILL_IDENTITY,
+                confidence="high",
+            )
+        )
+        idx += 1
+
     # 1. Generic brand name without disambiguating schema (capped at medium)
     generic_unbound = [
         r

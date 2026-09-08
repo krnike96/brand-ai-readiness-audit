@@ -38,6 +38,7 @@ def test_generic_brand_no_disambiguation():
     assert res.brand.is_generic_name is True
     assert res.brand.has_disambiguating_schema is False
     assert res.brand.disambiguating_fields_found == []
+    assert res.has_any_organization_schema is True
 
 
 def test_distinctive_brand_with_schema():
@@ -56,6 +57,7 @@ def test_distinctive_brand_with_schema():
     assert res.brand.has_disambiguating_schema is True
     assert "sameAs" in res.brand.disambiguating_fields_found
     assert "address" in res.brand.disambiguating_fields_found
+    assert res.has_any_organization_schema is True
 
 
 def test_no_brand_name_found():
@@ -69,6 +71,20 @@ def test_no_brand_name_found():
     assert isinstance(res, EntityDisambiguationResult)
     assert res.status == "ok"
     assert res.brand is None
+    assert res.has_any_organization_schema is False
+
+
+def test_non_home_page_no_schema_has_any_org_schema_false():
+    """Test non-home page with no schema returns has_any_organization_schema=False."""
+    html = "<html><body><h1>Plain Page</h1></body></html>"
+    url = "https://example.com/plain"
+    classification = ClassificationResult(page_type="product", confidence="high")
+
+    res = audit_entity_disambiguation(url, html, classification)
+
+    assert isinstance(res, EntityDisambiguationResult)
+    assert res.status == "ok"
+    assert res.has_any_organization_schema is False
 
 
 def test_structured_category_via_schema_property():

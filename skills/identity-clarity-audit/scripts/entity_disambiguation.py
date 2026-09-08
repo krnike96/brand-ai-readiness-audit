@@ -78,6 +78,7 @@ class EntityDisambiguationResult:
     page_type: str
     brand: BrandDisambiguation | None
     category: CategoryDisambiguation | None
+    has_any_organization_schema: bool = False
     status: str = "ok"
     reason: str | None = None
 
@@ -359,6 +360,11 @@ def audit_entity_disambiguation(
         )
         brand_res = _extract_brand_disambiguation(extracted)
 
+        has_any_org_schema = False
+        if page_type == "home":
+            brand_blocks = _find_jsonld_brand_blocks(extracted)
+            has_any_org_schema = bool(brand_blocks)
+
         category_res: CategoryDisambiguation | None = None
         if page_type == "product":
             category_res = _extract_category_disambiguation(extracted, html)
@@ -368,6 +374,7 @@ def audit_entity_disambiguation(
             page_type=page_type,
             brand=brand_res,
             category=category_res,
+            has_any_organization_schema=has_any_org_schema,
             status="ok",
         )
     except Exception as e:  # noqa: BLE001

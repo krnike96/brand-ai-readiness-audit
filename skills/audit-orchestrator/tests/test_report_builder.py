@@ -688,6 +688,7 @@ def test_identity_generic_brand_no_disambiguation_medium_severity():
                 disambiguating_fields_found=[],
             ),
             category=None,
+            has_any_organization_schema=True,
         )
     ]
 
@@ -699,6 +700,31 @@ def test_identity_generic_brand_no_disambiguation_medium_severity():
     assert id_findings[0].severity == "medium"
     assert id_findings[0].severity != "high"
     assert "Generic brand name" in id_findings[0].title
+    assert not any("No Organization/Brand structured data found" in f.title for f in id_findings)
+
+
+def test_identity_no_organization_schema_on_homepage():
+    """Test homepage with zero Organization/Brand schema triggers new finding, mutually exclusive with generic-brand."""
+    identity_res = [
+        EntityDisambiguationResult(
+            page_url="https://example.com/",
+            page_type="home",
+            brand=None,
+            category=None,
+            has_any_organization_schema=False,
+        )
+    ]
+
+    findings = build_engagement_and_identity_findings([], [], identity_res)
+
+    id_findings = [f for f in findings if f.id.startswith("F-ID-")]
+    assert len(id_findings) == 1
+    assert id_findings[0].id == "F-ID-001"
+    assert id_findings[0].severity == "medium"
+    assert id_findings[0].title == "No Organization/Brand structured data found"
+    assert id_findings[0].evidence == "No Organization or Brand-typed JSON-LD schema was found on the homepage."
+    assert "Add Organization JSON-LD schema" in id_findings[0].suggested_action.summary
+    assert not any("Generic brand name" in f.title for f in id_findings)
 
 
 def test_identity_descriptive_copy_only_category_medium_severity():
@@ -737,6 +763,7 @@ def test_identity_zero_issues_no_findings():
                 disambiguating_fields_found=["sameAs", "address"],
             ),
             category=None,
+            has_any_organization_schema=True,
         )
     ]
 
@@ -776,6 +803,7 @@ def test_build_engagement_and_identity_findings_end_to_end():
                 disambiguating_fields_found=[],
             ),
             category=None,
+            has_any_organization_schema=True,
         )
     ]
 
