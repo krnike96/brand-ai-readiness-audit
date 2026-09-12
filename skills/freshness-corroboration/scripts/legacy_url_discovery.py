@@ -193,7 +193,8 @@ def discover_legacy_urls(
 ) -> LegacyDiscoveryResult:
     """Discovers legacy URLs for a domain using a 4-tier discovery chain per SSOT §6.3."""
     try:
-        nav_set = set(current_nav_links or [])
+        homepage_nav_set = set(current_nav_links or [])
+        nav_set = homepage_nav_set | set(crawled_internal_links or [])
 
         # Tier 1: Sitemap orphans
         t1_candidates = _tier1_from_sitemap(sitemap_result, nav_set)
@@ -207,7 +208,7 @@ def discover_legacy_urls(
             )
 
         # Tier 2: Internal link orphans
-        t2_candidates = _tier2_from_internal_links(crawled_internal_links, nav_set)
+        t2_candidates = _tier2_from_internal_links(crawled_internal_links, homepage_nav_set)
         if t2_candidates:
             return LegacyDiscoveryResult(
                 candidates=t2_candidates[:MAX_LEGACY_CANDIDATES],

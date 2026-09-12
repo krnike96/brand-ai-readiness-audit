@@ -50,6 +50,35 @@ def test_tier1_sitemap_orphans_fire() -> None:
     client.fetch.assert_not_called()
 
 
+def test_tier1_sitemap_orphan_checks_full_crawled_internal_links() -> None:
+    """Sitemap URL absent from homepage nav but present in crawled_internal_links is NOT flagged as an orphan."""
+    client = MagicMock(spec=HttpClient)
+    sitemap_res = SitemapResult(
+        robots_txt_present=True,
+        robots_txt_url="https://example.com/robots.txt",
+        discovered_page_urls=[
+            "https://example.com/homepage-link",
+            "https://example.com/inner-page-link",
+        ],
+    )
+    current_nav_links = ["https://example.com/homepage-link"]
+    crawled_internal_links = [
+        "https://example.com/homepage-link",
+        "https://example.com/inner-page-link",
+    ]
+
+    res = discover_legacy_urls(
+        "example.com",
+        client,
+        sitemap_res,
+        current_nav_links,
+        crawled_internal_links=crawled_internal_links,
+    )
+
+    assert res.tier_used != "sitemap_orphan"
+    assert not any(c.source == "sitemap_orphan" for c in res.candidates)
+
+
 def test_tier2_internal_link_orphans_fire() -> None:
     """Tier 1 empty, tier 2 fires when crawled_internal_links contain orphans."""
     client = MagicMock(spec=HttpClient)

@@ -19,6 +19,7 @@ APPLICABLE_KEY_FACTS_PAGE_TYPES: tuple[str, ...] = ("product",)
 
 MIN_HEADING_WORD_LEN: int = 4  # length > 3 characters (4 or more)
 BREADCRUMB_SEPARATORS_REGEX = re.compile(r"\b\w+[\s\xa0]*[>/»][\s\xa0]*\w+", re.IGNORECASE)
+MIN_BREADCRUMB_LIST_ITEMS: int = 2
 
 
 @dataclass
@@ -76,6 +77,10 @@ def _check_breadcrumbs(html: str, url: str, page_type: str) -> tuple[bool, str |
             if tag_name == "nav" or "breadcrumb" in class_attr:
                 elem_text = elem.get_text()
                 if BREADCRUMB_SEPARATORS_REGEX.search(elem_text):
+                    return True, "visible_text"
+                list_items = elem.find_all("li")
+                non_trivial_items = [li for li in list_items if li.get_text(strip=True)]
+                if len(non_trivial_items) >= MIN_BREADCRUMB_LIST_ITEMS:
                     return True, "visible_text"
     except Exception:  # noqa: BLE001, S110
         pass
@@ -201,7 +206,7 @@ def _check_heading_clarity(soup: BeautifulSoup, url: str, page_type: str) -> boo
 
     url_words = _get_url_slug_words(url)
     if not url_words:
-        return False
+        return None
 
     h1_words = {
         w.lower() for w in re.split(r"[^a-zA-Z0-9]+", h1_elem.text) if len(w) >= MIN_HEADING_WORD_LEN

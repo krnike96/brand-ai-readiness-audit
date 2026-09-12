@@ -159,7 +159,7 @@ def test_heading_clarity_no_meaningful_words_anywhere_still_false() -> None:
 
 
 def test_heading_clarity_single_segment_url_no_fallback_possible() -> None:
-    """Single segment URL with bare numeric ID degrades gracefully to False."""
+    """Single segment URL with bare numeric ID returns heading_matches_intent=None (unmeasurable)."""
     html = "<html><body><h1>Any Heading Here</h1></body></html>"
     classification = ClassificationResult(page_type="article", confidence="high")
 
@@ -167,5 +167,34 @@ def test_heading_clarity_single_segment_url_no_fallback_possible() -> None:
         "https://example.com/12345", html, classification
     )
 
-    assert res.heading_matches_intent is False
+    assert res.heading_matches_intent is None
+
+
+def test_list_based_breadcrumbs_without_separator_characters() -> None:
+    """List-based breadcrumbs (<ol><li>...</li></ol> inside <nav>) detected without separator characters."""
+    html = "<html><body><nav><ol><li>Home</li><li>Category</li><li>Product Name</li></ol></nav><h1>Product Name</h1></body></html>"
+    classification = ClassificationResult(page_type="product", confidence="high")
+
+    res = audit_orientation_signals(
+        "https://example.com/products/product-name", html, classification
+    )
+
+    assert res.status == "ok"
+    assert res.has_breadcrumbs is True
+    assert res.breadcrumb_source == "visible_text"
+
+
+def test_list_based_breadcrumbs_negative_cases() -> None:
+    """Single <li> in <nav> or 2+ <li> in non-nav/non-breadcrumb element do not trigger breadcrumb detection."""
+    classification = ClassificationResult(page_type="product", confidence="high")
+
+    # Case A: <nav> with only 1 <li> item
+    html_single_li = "<html><body><nav><ul><li>Home</li></ul></nav><h1>Product Name</h1></body></html>"
+    res_single = audit_orientation_signals("https://example.com/products/product-name", html_single_li, classification)
+    assert res_single.has_breadcrumbs is False
+
+    # Case B: <ol> with 2+ <li> items in plain <div> (no <nav> or breadcrumb class)
+    html_plain_list = "<html><body><div class='menu'><ol><li>Home</li><li>About</li></ol></div><h1>Product Name</h1></body></html>"
+    res_plain = audit_orientation_signals("https://example.com/products/product-name", html_plain_list, classification)
+    assert res_plain.has_breadcrumbs is False
 
