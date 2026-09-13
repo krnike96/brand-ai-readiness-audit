@@ -30,6 +30,8 @@ CHALLENGE_MARKERS = [
     "enable javascript and cookies",
     "cloudflare ray id",
 ]
+CHALLENGE_PAGE_HEAD_CHARS: int = 2000
+MIN_CHALLENGE_MARKERS_FOR_200_OK: int = 2
 
 
 def is_waf_blocked(
@@ -49,11 +51,18 @@ def is_waf_blocked(
         if "x-datadome" in headers_lower:
             return True
 
-    if text:
+    if text and status_code != 200:
         text_lower = text.lower()
         for marker in CHALLENGE_MARKERS:
             if marker in text_lower:
                 return True
+
+    if text and status_code == 200:
+        text_lower = text.lower()
+        body_head = text_lower[:CHALLENGE_PAGE_HEAD_CHARS]
+        marker_hits = sum(1 for marker in CHALLENGE_MARKERS if marker in body_head)
+        if marker_hits >= MIN_CHALLENGE_MARKERS_FOR_200_OK:
+            return True
 
     return False
 

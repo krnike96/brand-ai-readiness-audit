@@ -2,8 +2,9 @@
 
 import time
 from unittest.mock import MagicMock, patch
-import pytest
+
 import requests
+
 from shared.http_client import HttpClient, is_waf_blocked
 
 
@@ -87,10 +88,16 @@ def test_waf_detection_classifier():
     assert is_waf_blocked(status_code=403, headers={"CF-RAY": "8a7b6c5d"}) is True
     assert is_waf_blocked(headers={"x-datadome": "protected"}) is True
 
-    # Challenge markers in body
-    assert is_waf_blocked(status_code=200, text="Attention Required! Cloudflare challenge") is True
-    assert is_waf_blocked(status_code=200, text="Please wait while checking your browser...") is True
-    assert is_waf_blocked(status_code=200, text="Complete the captcha below to proceed") is True
+    # Challenge markers in body for non-200 / 403
+    assert is_waf_blocked(status_code=403, text="Attention Required!") is True
+
+    # Genuine 200 OK challenge page (2+ markers concentrated near top of body)
+    assert is_waf_blocked(status_code=200, text="Attention Required! Please wait while checking your browser...") is True
+    assert is_waf_blocked(status_code=200, text="Just a moment... Complete the captcha below to proceed") is True
+
+    # Legitimate 200 OK article mentioning "captcha" once deep in prose (Wikipedia regression test)
+    legitimate_article = "<html><body>" + ("<p>Some text</p>" * 200) + "<p>Security software often uses a captcha to block spam.</p></body></html>"
+    assert is_waf_blocked(status_code=200, text=legitimate_article) is False
 
     # Normal 200 response
     assert is_waf_blocked(status_code=200, text="<html><body><h1>Welcome</h1></body></html>") is False
@@ -220,3 +227,21 @@ def test_robots_txt_410_is_permissive():
     assert res.status == "ok"
     assert res.status_code == 200
     assert res.text == "<html><body>Permissive Page</body></html>"
+
+
+def test_waf_detection_200_ok_legitimate_article_with_captcha_outside_head():
+    padding = "<html><body><article>" + ("<p>This is standard prose content in a long article.</p>\n" * 60)
+    assert len(padding) > 2000
+    legitimate_body = padding + "<p>Security tools often utilize a captcha mechanism to limit automated spam.</p></article></body></html>"
+    assert is_waf_blocked(status_code=200, text=legitimate_body) is False
+
+
+def test_waf_detection_200_ok_genuine_challenge_page_with_multiple_markers():
+    challenge_body = (
+        "<html><head><title>Just a moment...</title></head>"
+        "<body><h1>Checking your browser before accessing the site.</h1>"
+        "<p>Please wait while we verify you are a human.</p></body></html>"
+    )
+    assert len(challenge_body) < 500
+    assert is_waf_blocked(status_code=200, text=challenge_body) is True
+

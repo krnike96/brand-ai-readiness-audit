@@ -74,6 +74,25 @@ counts by severity, and a `findings` array (each with `id`, `title`,
 summary. See `skills/audit-orchestrator/references/report_schema.json`
 for the exact schema.
 
+## Finding ID prefixes
+
+Each finding's `id` is prefixed by the skill and concern that produced
+it, so a reader can trace any finding back to its source without
+needing `source_skill` parsed separately:
+
+| Prefix | Meaning |
+|---|---|
+| `F-ROB-` | crawl-render-audit — robots.txt / sitemap issues |
+| `F-CSR-` | crawl-render-audit — client-side-rendering content gaps |
+| `F-SCH-` | crawl-render-audit — structured data (schema) issues |
+| `F-STALE-` | freshness-corroboration — reachable legacy/orphaned URLs |
+| `F-ENT-` | freshness-corroboration — broken or mismatched entity links |
+| `F-FRESH-` | freshness-corroboration — stale content corroborated by a mismatched fact |
+| `F-ENG-` | engagement-audit — on-site orientation signals |
+| `F-MOB-` | engagement-audit — mobile viewport / page-weight proxies |
+| `F-ID-` | identity-clarity-audit — brand/category ambiguity |
+| `F-ACCESS-` | audit-orchestrator — the site itself could not be crawled at all |
+
 ## Notes
 
 - Runs in a plain Python 3.10+ environment. A local headless-browser
