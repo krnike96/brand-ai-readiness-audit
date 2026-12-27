@@ -1,6 +1,7 @@
 """Robots.txt and sitemap audit script for crawl-render-audit skill."""
 
 import gzip
+import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
@@ -43,6 +44,18 @@ class AiCrawlerAccess:
 
 
 @dataclass
+class LlmsTxtResult:
+    """Discovery result for optional /llms.txt GEO guidance file."""
+
+    checked: bool
+    present: bool
+    url: Optional[str] = None
+    has_markdown_links: bool = False
+    byte_length: int = 0
+    reason: Optional[str] = None
+
+
+@dataclass
 class SitemapResult:
     robots_txt_present: bool
     robots_txt_url: Optional[str]
@@ -51,6 +64,7 @@ class SitemapResult:
     status: str = "ok"  # "ok" | "partial" | "failed"
     reason: Optional[str] = None
     ai_crawler_access: Optional[AiCrawlerAccess] = None
+    llms_txt: Optional[LlmsTxtResult] = None
 
 
 def parse_robots_sitemaps(robots_text: str) -> List[str]:
@@ -196,6 +210,52 @@ def _has_budget_above(client: HttpClient, reserve: int) -> bool:
     return rem > reserve
 
 
+def _check_llms_txt(domain: str, client: HttpClient, reserve_requests: int) -> LlmsTxtResult:
+    """Checks for optional /llms.txt without exceeding reserve budget or claiming missing on WAF errors."""
+    llms_url = f"https://{domain}/llms.txt"
+    if not _has_budget_above(client, reserve_requests):
+        return LlmsTxtResult(
+            checked=False,
+            present=False,
+            url=llms_url,
+            reason="skipped to preserve crawl budget",
+        )
+    try:
+        res = client.fetch(llms_url)
+    except Exception as exc:  # noqa: BLE001
+        return LlmsTxtResult(checked=False, present=False, url=llms_url, reason=str(exc))
+
+    if res.status == "ok" and res.text:
+        text = res.text.strip()
+        if not text:
+            return LlmsTxtResult(checked=True, present=False, url=llms_url, byte_length=0, reason="empty file")
+        # Ignore soft-404 HTML pages returned with HTTP 200
+        if text.lower().startswith(("<!doctype html", "<html")):
+            return LlmsTxtResult(
+                checked=True,
+                present=False,
+                url=llms_url,
+                byte_length=len(text.encode("utf-8")),
+                reason="HTML page returned instead of plain-text llms.txt",
+            )
+        has_links = bool(re.search(r"\[[^\]]+\]\(https?://[^)]+\)", text))
+        return LlmsTxtResult(
+            checked=True,
+            present=True,
+            url=llms_url,
+            has_markdown_links=has_links,
+            byte_length=len(text.encode("utf-8")),
+        )
+    if res.status == "error" and res.status_code in (404, 410):
+        return LlmsTxtResult(checked=True, present=False, url=llms_url)
+    return LlmsTxtResult(
+        checked=False,
+        present=False,
+        url=llms_url,
+        reason=res.reason or f"status={res.status}",
+    )
+
+
 def audit_robots_and_sitemap(
     domain: str,
     client: HttpClient,
@@ -295,6 +355,10 @@ def audit_robots_and_sitemap(
                                     seen_pages.add(page)
                                     discovered_page_urls.append(page)
 
+        llms_txt_result: Optional[LlmsTxtResult] = None
+        if status == "ok":
+            llms_txt_result = _check_llms_txt(domain, client, reserve_requests)
+
         return SitemapResult(
             robots_txt_present=robots_txt_present,
             robots_txt_url=robots_txt_url,
@@ -303,6 +367,7 @@ def audit_robots_and_sitemap(
             status=status,
             reason=reason,
             ai_crawler_access=ai_crawler_access,
+            llms_txt=llms_txt_result,
         )
 
     except Exception as e:
