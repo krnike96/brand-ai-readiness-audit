@@ -1,6 +1,6 @@
 {
   "name": "brand-ai-readiness-audit",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "skills": [
     { "id": "audit-orchestrator", "path": "skills/audit-orchestrator", "entrypoint": true },
     { "id": "crawl-render-audit", "path": "skills/crawl-render-audit" },
