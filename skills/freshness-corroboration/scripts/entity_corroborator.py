@@ -1,5 +1,6 @@
 """Entity corroboration script implementing sameAs validation and freshness metadata analysis per SSOT §6.3."""
 
+import json
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -108,18 +109,55 @@ def _is_wiki_domain(same_as_url: str) -> bool:
         return False
 
 
-def _check_wiki_entity_match(html_text: str, expected_entity_name: str) -> bool:
-    """Checks if expected_entity_name appears as a case-insensitive substring in title or first H1."""
-    if not html_text or not expected_entity_name:
-        return False
-
+def _extract_wikidata_json_names(raw_text: str) -> list[str]:
+    """Extracts entity labels and aliases if raw_text is Wikidata Special:EntityData JSON."""
+    stripped = raw_text.lstrip()
+    if not stripped.startswith("{"):
+        return []
     try:
-        soup = BeautifulSoup(html_text, "lxml")
+        data = json.loads(stripped)
     except Exception:  # noqa: BLE001
+        return []
+    entities = data.get("entities")
+    if not isinstance(entities, dict):
+        return []
+
+    names: list[str] = []
+    for entity in entities.values():
+        if not isinstance(entity, dict):
+            continue
+        labels = entity.get("labels")
+        if isinstance(labels, dict):
+            for lang_entry in labels.values():
+                if isinstance(lang_entry, dict) and isinstance(lang_entry.get("value"), str):
+                    names.append(lang_entry["value"])
+        aliases = entity.get("aliases")
+        if isinstance(aliases, dict):
+            for lang_list in aliases.values():
+                if isinstance(lang_list, list):
+                    for alias_entry in lang_list:
+                        if isinstance(alias_entry, dict) and isinstance(alias_entry.get("value"), str):
+                            names.append(alias_entry["value"])
+    return names
+
+
+def _check_wiki_entity_match(html_text: str, expected_entity_name: str) -> bool:
+    """Checks if expected_entity_name matches Wikipedia/Wikidata HTML title/H1 or EntityData JSON."""
+    if not html_text or not expected_entity_name:
         return False
 
     target = expected_entity_name.strip().lower()
     if not target:
+        return False
+
+    # Wikidata /entity/Q... redirects to Special:EntityData/Q....json on generic Accept headers
+    wiki_json_names = _extract_wikidata_json_names(html_text)
+    if wiki_json_names:
+        return any(target in name.lower() for name in wiki_json_names)
+
+    try:
+        soup = BeautifulSoup(html_text, "lxml")
+    except Exception:  # noqa: BLE001
         return False
 
     title_elem = soup.find("title")

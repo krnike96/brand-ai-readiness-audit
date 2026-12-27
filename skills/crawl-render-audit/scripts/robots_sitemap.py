@@ -98,7 +98,31 @@ def _parse_sitemap_xml(xml_content: str) -> Tuple[List[str], List[str]]:
     return page_urls, sub_sitemap_urls
 
 
-def audit_robots_and_sitemap(domain: str, client: HttpClient) -> SitemapResult:
+MAX_TOP_LEVEL_SITEMAPS: int = 3
+MAX_SUB_SITEMAPS: int = 3
+
+
+def _has_budget_above(client: HttpClient, reserve: int) -> bool:
+    """Returns True if client reports enough remaining budget above reserve (or unknown in mocks)."""
+    if reserve <= 0:
+        return True
+    try:
+        rem = client.requests_remaining()
+    except Exception:  # noqa: BLE001
+        return True
+    if not isinstance(rem, int):
+        return True
+    return rem > reserve
+
+
+def audit_robots_and_sitemap(
+    domain: str,
+    client: HttpClient,
+    *,
+    max_top_level_sitemaps: int = MAX_TOP_LEVEL_SITEMAPS,
+    max_sub_sitemaps: int = MAX_SUB_SITEMAPS,
+    reserve_requests: int = 0,
+) -> SitemapResult:
     """Audits robots.txt and sitemaps for domain using shared HttpClient.
 
     Never raises exceptions out of the function; returns a SitemapResult with
@@ -156,11 +180,12 @@ def audit_robots_and_sitemap(domain: str, client: HttpClient) -> SitemapResult:
             # Fallback to conventional sitemap.xml
             target_sitemaps = [f"https://{domain}/sitemap.xml"]
 
-        # Harvest URLs from target sitemaps (depth 0 top level, depth 1 index recursion)
+        # Harvest URLs from target sitemaps (bounded top-level & depth-1 index recursion)
         max_urls = 200
         seen_pages: set[str] = set()
-        for sm_url in target_sitemaps:
-            if len(discovered_page_urls) >= max_urls:
+        sub_sitemaps_fetched = 0
+        for sm_url in target_sitemaps[:max_top_level_sitemaps]:
+            if len(discovered_page_urls) >= max_urls or not _has_budget_above(client, reserve_requests):
                 break
 
             sm_res = client.fetch(sm_url)
@@ -174,11 +199,16 @@ def audit_robots_and_sitemap(domain: str, client: HttpClient) -> SitemapResult:
                         seen_pages.add(page)
                         discovered_page_urls.append(page)
 
-                # 1 level of index recursion (Depth 1)
+                # 1 level of index recursion (Depth 1), strictly capped
                 if sub_sitemaps and len(discovered_page_urls) < max_urls:
                     for sub_url in sub_sitemaps:
-                        if len(discovered_page_urls) >= max_urls:
+                        if (
+                            len(discovered_page_urls) >= max_urls
+                            or sub_sitemaps_fetched >= max_sub_sitemaps
+                            or not _has_budget_above(client, reserve_requests)
+                        ):
                             break
+                        sub_sitemaps_fetched += 1
                         sub_res = client.fetch(sub_url)
                         if sub_res.status == "ok" and sub_res.text:
                             sub_pages, _ = _parse_sitemap_xml(sub_res.text)

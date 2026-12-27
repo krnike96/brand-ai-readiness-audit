@@ -67,3 +67,12 @@ using this skill.
 - Excluded benign "not applicable" freshness reasons from penalizing `audit_confidence` and `skills_run` (`adobe.com`, `python.org`, `books.toscrape.com` now reach `audit_confidence: "high"`).
 - Added crawled page count + `(partial sample)` note to `sitemap_orphan` `F-STALE-001` evidence.
 - Re-tested live on all 5 sites and logged unbiased before/after results (including the remaining Tier 2 `internal_link_orphan` noise and Apple sitemap budget starvation) in `field-research/step38_live_test_fixes.md`.
+
+## Done (Step 39 — Tier 2 Orphan Noise, Sitemap Budget Reserve & Wikidata JSON)
+- Separated Tier 1 `tier1_known_links` (full extracted same-host links from sample pages) from Tier 2 `crawled_internal_links` (actual crawled sample page URLs only) in `legacy_url_discovery.py` and `skill_invocation.py`, and capped `internal_link_orphan` confidence at `"low"` in `report_builder.py`.
+  - Live result: `python.org` dropped bogus 84 `internal_link_orphan` URLs (now 3 clean findings); `books.toscrape.com` dropped bogus 71 `internal_link_orphan` URLs (now 4 clean findings).
+- Added `MAX_TOP_LEVEL_SITEMAPS=3`, `MAX_SUB_SITEMAPS=3`, and `reserve_requests` in `robots_sitemap.py`, wired from `crawl_orchestration.py` so huge sitemap indexes cannot starve page crawling.
+  - Live result: `apple.com` on `--budget 20` crawled **7 full pages** in 13s instead of exhausting the budget inside the sitemap loop.
+- Added Wikidata `Special:EntityData/Q....json` parsing in `entity_corroborator.py` and `fact_consistency.py` after `apple.com`'s live run exposed content-negotiated JSON redirects causing a false `F-ENT-001` ("Mismatched entity sameAs link") on `Q312`.
+  - Live result: `apple.com` false `F-ENT-001` completely gone (only low-confidence `F-STALE-001` remaining).
+- Added 3 regression tests (`190 passed, 6 deselected` offline).

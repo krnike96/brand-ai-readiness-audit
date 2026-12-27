@@ -413,7 +413,7 @@ def _build_legacy_url_findings(
                 priority="medium",
             ),
             source_skill=SOURCE_SKILL_FRESHNESS,
-            confidence="low" if tier == "sitemap_orphan" else "high",
+            confidence="low" if tier in ("sitemap_orphan", "internal_link_orphan") else "high",
         )
     )
 

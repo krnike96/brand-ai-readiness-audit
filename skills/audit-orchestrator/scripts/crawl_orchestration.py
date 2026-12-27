@@ -256,8 +256,18 @@ def crawl_site(
         detail = f" ({homepage.fetch_reason})" if homepage.fetch_reason else ""
         reason = f"Homepage fetch failed: status={homepage.fetch_status}{detail}"
 
-    # 2. Discover pages via robots/sitemap ──────────────────
-    sitemap_result = audit_robots_and_sitemap(clean_domain, client)
+    # 2. Discover pages via robots/sitemap (reserve budget for sample page crawling)
+    reserve_for_crawl = 0
+    try:
+        rem = client.requests_remaining()
+        if isinstance(rem, int) and rem > 0:
+            reserve_for_crawl = min(max(max_sample_pages, 4), rem // 2)
+    except Exception:  # noqa: BLE001
+        reserve_for_crawl = 0
+
+    sitemap_result = audit_robots_and_sitemap(
+        clean_domain, client, reserve_requests=reserve_for_crawl
+    )
 
     if sitemap_result.status == "partial":
         status = "partial"

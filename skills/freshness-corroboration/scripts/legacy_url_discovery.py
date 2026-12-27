@@ -209,6 +209,7 @@ def discover_legacy_urls(
     crawled_internal_links: list[str] | None = None,
     *,
     enable_wayback: bool = True,
+    tier1_known_links: list[str] | None = None,
 ) -> LegacyDiscoveryResult:
     """Discovers legacy URLs for a domain using a 4-tier discovery chain per SSOT §6.3."""
     try:
@@ -218,7 +219,10 @@ def discover_legacy_urls(
         crawled_norm_set = {
             _normalize_url_for_compare(u) for u in (crawled_internal_links or []) if u
         }
-        nav_set = homepage_nav_set | crawled_norm_set
+        tier1_extra_set = {
+            _normalize_url_for_compare(u) for u in (tier1_known_links or []) if u
+        }
+        nav_set = homepage_nav_set | crawled_norm_set | tier1_extra_set
 
         # Tier 1: Sitemap orphans
         t1_candidates = _tier1_from_sitemap(sitemap_result, nav_set)

@@ -455,3 +455,84 @@ def test_stale_finding_evidence_reports_sampled_page_count() -> None:
     findings = build_freshness_corroboration_findings(legacy_res, [], [], sampled_page_count=8)
     assert len(findings) == 1
     assert "8 crawled page(s) (partial sample)" in findings[0].evidence
+
+
+# ── Step 39 regression tests (Tier 2 noise + sitemap budget cap) ──────────────
+
+
+def test_tier1_known_links_do_not_pollute_tier2_internal_orphans() -> None:
+    sitemap = SitemapResult(
+        robots_txt_present=True,
+        robots_txt_url="https://example.com/robots.txt",
+        discovered_page_urls=[],
+        status="ok",
+    )
+    client = MagicMock(spec=HttpClient)
+    res = discover_legacy_urls(
+        "example.com",
+        client,
+        sitemap,
+        current_nav_links=["https://example.com/downloads/"],
+        crawled_internal_links=["https://example.com/downloads/"],
+        enable_wayback=False,
+        tier1_known_links=["https://example.com/downloads/release/python-312/"],
+    )
+    # Normal deep links found on subpages must NOT become Tier 2 orphans
+    assert res.candidates == []
+    assert res.tier_used is None
+
+
+def test_sitemap_harvesting_respects_budget_reserve() -> None:
+    robots_text = "\n".join(f"Sitemap: https://example.com/sm{i}.xml" for i in range(10))
+    sm_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        "<url><loc>https://example.com/p1</loc></url>"
+        "</urlset>"
+    )
+    client = MagicMock(spec=HttpClient)
+    remaining = {"n": 10}
+
+    def fake_remaining() -> int:
+        return remaining["n"]
+
+    def fake_fetch(url: str) -> FetchResult:
+        remaining["n"] -= 1
+        if url.endswith("/robots.txt"):
+            return FetchResult(status="ok", url=url, status_code=200, text=robots_text)
+        return FetchResult(status="ok", url=url, status_code=200, text=sm_xml)
+
+    client.requests_remaining.side_effect = fake_remaining
+    client.fetch.side_effect = fake_fetch
+
+    res = audit_robots_and_sitemap("example.com", client, reserve_requests=7)
+    # Initial 10 - robots.txt(1) = 9; fetches sm0 (8), sm1 (7), then stops to protect reserve=7
+    assert res.status == "ok"
+    assert res.discovered_page_urls == ["https://example.com/p1"]
+    assert remaining["n"] == 7
+    assert client.fetch.call_count <= 3
+
+
+def test_wikidata_entitydata_json_matches_expected_brand() -> None:
+    from entity_corroborator import audit_entity_corroboration
+
+    html = """<html><head><script type="application/ld+json">
+    {"@context": "https://schema.org", "@type": "Organization", "name": "Apple", "sameAs": "http://www.wikidata.org/entity/Q312"}
+    </script></head><body></body></html>"""
+    wikidata_json = json.dumps({
+        "entities": {
+            "Q312": {
+                "labels": {"en": {"language": "en", "value": "Apple Inc."}},
+                "aliases": {"en": [{"language": "en", "value": "Apple"}]},
+            }
+        }
+    })
+    client = MagicMock(spec=HttpClient)
+    client.fetch.return_value = FetchResult(
+        status="ok", url="http://www.wikidata.org/entity/Q312", status_code=200, text=wikidata_json
+    )
+    res = audit_entity_corroboration("https://www.apple.com/", html, client, expected_entity_name="Apple")
+    assert len(res.same_as_checks) == 1
+    assert res.same_as_checks[0].resolves is True
+    assert res.same_as_checks[0].check_status == "resolved"
+    assert res.same_as_checks[0].entity_name_match is True

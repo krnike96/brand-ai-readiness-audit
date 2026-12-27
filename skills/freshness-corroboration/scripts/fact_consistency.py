@@ -1,5 +1,6 @@
 """Fact consistency audit script implementing cross-source fact corroboration per SSOT §6.3."""
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -281,6 +282,23 @@ def _extract_external_facts(
 
     if not fetch_res.text:
         return [], "External source page returned empty body"
+
+    # Handle Wikidata Special:EntityData/Q....json redirects directly
+    stripped = fetch_res.text.lstrip()
+    if stripped.startswith("{"):
+        try:
+            data = json.loads(stripped)
+            entities = data.get("entities")
+            if isinstance(entities, dict):
+                for entity in entities.values():
+                    labels = entity.get("labels") if isinstance(entity, dict) else None
+                    en_label = labels.get("en") if isinstance(labels, dict) else None
+                    if isinstance(en_label, dict) and isinstance(en_label.get("value"), str):
+                        val = en_label["value"].strip()
+                        if val:
+                            return [ExtractedFact(fact_type="brand_name", value=val, source="external_source")], None
+        except Exception:  # noqa: BLE001, S110
+            pass
 
     try:
         soup = BeautifulSoup(fetch_res.text, "lxml")

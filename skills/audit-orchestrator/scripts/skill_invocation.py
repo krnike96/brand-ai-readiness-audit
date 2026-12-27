@@ -319,7 +319,11 @@ def _run_site_legacy_discovery(
     domain = homepage_url.replace("https://", "").replace("http://", "").split("/")[0]
 
     current_nav_links = _extract_nav_links(homepage_html, homepage_url)
-    crawled_internal_links = _extract_same_host_links(crawl_result.sample_pages, domain)
+    # Keep Tier 2 candidates limited to actual crawled sample page URLs so normal
+    # deep links found inside subpages are not falsely reported as legacy orphans.
+    # Full extracted same-host links are passed separately for Tier 1 sitemap matching.
+    crawled_internal_links = [p.url for p in crawl_result.sample_pages if p.url]
+    tier1_known_links = _extract_same_host_links(crawl_result.sample_pages, domain)
 
     sitemap_res = crawl_result.sitemap_result
     if sitemap_res is None:
@@ -338,6 +342,7 @@ def _run_site_legacy_discovery(
             current_nav_links,
             crawled_internal_links=crawled_internal_links,
             enable_wayback=enable_wayback,
+            tier1_known_links=tier1_known_links,
         )
     except Exception:  # noqa: BLE001
         return None
