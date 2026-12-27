@@ -1,8 +1,9 @@
 """Multi-signal page-type classifier module."""
 
 from dataclasses import dataclass, field
+import json
 import re
-from typing import List, Literal
+from typing import Any, List, Literal
 from urllib.parse import urlparse
 from bs4 import BeautifulSoup
 
@@ -30,6 +31,62 @@ BUY_BUTTON_KEYWORDS = [
 ]
 
 LEGAL_KEYWORDS = ["hereby", "shall", "liability", "privacy policy", "terms of service"]
+
+ARTICLE_SCHEMA_TYPES: frozenset[str] = frozenset({
+    "article",
+    "newsarticle",
+    "blogposting",
+    "techarticle",
+    "scholarlyarticle",
+    "opinionnewsarticle",
+    "reportagenewsarticle",
+    "report",
+})
+
+
+def _collect_entity_types(node: Any) -> set[str]:
+    """Extracts normalized @type strings from a single top-level JSON-LD item."""
+    if not isinstance(node, dict):
+        return set()
+    raw_type = node.get("@type")
+    if isinstance(raw_type, str):
+        return {raw_type.rsplit("/", 1)[-1].strip().lower()}
+    if isinstance(raw_type, list):
+        return {
+            t.rsplit("/", 1)[-1].strip().lower()
+            for t in raw_type
+            if isinstance(t, str) and t.strip()
+        }
+    return set()
+
+
+def _extract_top_level_jsonld_types(soup: BeautifulSoup) -> set[str]:
+    """Parses JSON-LD scripts and returns only top-level (and @graph) @type names.
+
+    Deliberately ignores nested sub-objects (such as NewsArticle.isPartOf carrying
+    a subscription Product marker per Google's Reader Revenue Manager schema).
+    """
+    types: set[str] = set()
+    for script in soup.find_all("script", attrs={"type": re.compile(r"ld\+json", re.I)}):
+        stext = script.string or script.get_text() or ""
+        if not stext.strip():
+            continue
+        try:
+            data = json.loads(stext)
+        except (ValueError, TypeError):
+            continue
+
+        blocks = data if isinstance(data, list) else [data]
+        for block in blocks:
+            if not isinstance(block, dict):
+                continue
+            graph = block.get("@graph")
+            if isinstance(graph, list):
+                for item in graph:
+                    types.update(_collect_entity_types(item))
+            else:
+                types.update(_collect_entity_types(block))
+    return types
 
 
 def classify_page(html: str, url: str) -> ClassificationResult:
@@ -68,12 +125,9 @@ def classify_page(html: str, url: str) -> ClassificationResult:
     if og_type and og_type.get("content", "").lower() == "product":
         prod_signals.append("product:og_type")
 
-    ld_scripts = soup.find_all("script", attrs={"type": re.compile(r"ld\+json", re.I)})
-    for script in ld_scripts:
-        stext = script.string or script.get_text() or ""
-        if '"@type"' in stext and '"Product"' in stext:
-            prod_signals.append("product:json_ld_schema")
-            break
+    ld_types = _extract_top_level_jsonld_types(soup)
+    if "product" in ld_types:
+        prod_signals.append("product:json_ld_schema")
 
     if re.search(r'/(?:products?|p|item)/', url_path):
         prod_signals.append("product:url_path")
@@ -85,6 +139,12 @@ def classify_page(html: str, url: str) -> ClassificationResult:
     art_signals = []
     if soup.find("article"):
         art_signals.append("article:tag")
+
+    if ld_types & ARTICLE_SCHEMA_TYPES:
+        art_signals.append("article:json_ld_schema")
+
+    if og_type and str(og_type.get("content") or "").lower() == "article":
+        art_signals.append("article:og_type")
 
     has_time = bool(soup.find("time"))
     has_date_meta = bool(soup.find("meta", attrs={"name": re.compile(r"date|published|pubdate", re.I)})) or bool(soup.find("meta", attrs={"property": re.compile(r"article:published_time", re.I)}))

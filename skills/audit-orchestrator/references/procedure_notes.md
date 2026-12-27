@@ -84,3 +84,8 @@ using this skill.
 - Cleaned up all 5 `SKILL.md` frontmatters/paths (removed non-standard `allowed-tools`, unified relative paths).
 - Rewrote `README.md` with free install instructions for `skills.sh`, Claude Code, Antigravity, Codex, OpenCode, Hermes Agent, Claude Web zip, and plain Python.
 - Verified all 5 skills run cleanly when isolated in `/tmp/` and built `dist/audit-orchestrator.zip` (single top-level folder).
+
+## Done (Step 41 — Top-Level JSON-LD Page Classification Fix)
+- Replaced raw substring matching for `product:json_ld_schema` in `shared/page_classifier.py` with `_extract_top_level_jsonld_types()` so nested `Product` markers (e.g. `NewsArticle.isPartOf` subscription paywall schema) do not misclassify articles as products.
+- Added `article:json_ld_schema` and `article:og_type` signals.
+- Re-synced `_vendor/` bundles across all 5 skills, added 2 general regression tests, rebuilt release zips, and verified live on `thehindu.com` and `adobe.com`.

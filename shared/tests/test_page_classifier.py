@@ -85,3 +85,45 @@ def test_weak_signal_alone_never_high_confidence():
     if res.page_type == "product":
         assert res.confidence == "low"
         assert res.signals_matched == ["product:url_path"]
+
+
+def test_news_article_with_nested_subscription_product_is_article():
+    """Nested Product inside NewsArticle.isPartOf (Reader Revenue Manager) must not trigger product classification."""
+    html = """<!DOCTYPE html><html><head>
+    <meta property="og:type" content="article">
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "NewsArticle",
+      "headline": "Major policy announcement today",
+      "isPartOf": {
+        "@type": ["CreativeWork", "Product"],
+        "name": "Example Daily",
+        "productID": "exampledaily.com:basic"
+      }
+    }
+    </script></head><body>
+    <h1>Major policy announcement today</h1>
+    <p>Subscribe for $9.99/month to read full coverage.</p>
+    </body></html>"""
+    res = classify_page(html, "https://exampledaily.com/story/policy-update")
+    assert res.page_type == "article"
+    assert "product:json_ld_schema" not in res.signals_matched
+    assert "article:json_ld_schema" in res.signals_matched
+
+
+def test_top_level_product_in_jsonld_graph_is_product():
+    """Top-level Product inside JSON-LD @graph is still recognized as a product page."""
+    html = """<!DOCTYPE html><html><head>
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {"@type": "WebPage", "name": "Widget"},
+        {"@type": "Product", "name": "Widget Pro", "offers": {"@type": "Offer", "price": "49.00"}}
+      ]
+    }
+    </script></head><body><h1>Widget Pro</h1><p>$49.00</p></body></html>"""
+    res = classify_page(html, "https://shop.example.com/items/widget-pro")
+    assert res.page_type == "product"
+    assert "product:json_ld_schema" in res.signals_matched
