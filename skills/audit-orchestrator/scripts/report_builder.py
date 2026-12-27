@@ -146,17 +146,18 @@ def _build_crawl_access_findings(crawl_result: CrawlResult) -> list[Finding]:
                 f"robots.txt was unreachable or blocked (e.g. by a WAF or "
                 f"anti-bot challenge), and per this audit's fail-safe "
                 f"policy, the domain was treated as fully disallowed for "
-                f"this run rather than risk crawling against its wishes.{detail_suffix} "
-                f"No other checks in this audit could be run against this "
-                f"site as a result."
+                f"this run.{detail_suffix} Note: getting blocked here means "
+                f"unverified automated clients are blocked — it does NOT "
+                f"prove verified AI search crawlers (OAI-SearchBot, "
+                f"Claude-SearchBot, PerplexityBot, Googlebot) are blocked."
             )
             suggestion = (
-                "Confirm robots.txt itself is reachable to automated "
-                "clients (not blocked by the same WAF/anti-bot protection "
-                "guarding the rest of the site) — a robots.txt that "
-                "cannot be fetched at all makes the entire site "
-                "unreadable to compliant crawlers and AI assistants "
-                "alike, not just to this audit."
+                "Check your WAF/CDN (Cloudflare, Akamai, Fastly, DataDome) to "
+                "confirm verified AI search crawlers are allowlisted via "
+                "official IP/rDNS verification rather than relying on "
+                "User-Agent strings, and ensure /robots.txt is publicly "
+                "readable. To audit page content anyway, re-run with "
+                "--html-file <saved_page.html> and --robots-file <robots.txt>."
             )
     elif is_network_or_dns:
         evidence = (
@@ -170,13 +171,15 @@ def _build_crawl_access_findings(crawl_result: CrawlResult) -> list[Finding]:
     else:
         evidence = (
             f"The homepage ({homepage.url}) could not be reached "
-            f"(status: {homepage.fetch_status}).{detail_suffix} No other checks in "
-            f"this audit could be run against this site as a result."
+            f"(status: {homepage.fetch_status}).{detail_suffix} Note: a WAF/anti-bot "
+            f"block against this unverified audit client does NOT necessarily "
+            f"mean verified AI crawlers (OAI-SearchBot, PerplexityBot, "
+            f"Claude-SearchBot, Googlebot) are blocked."
         )
         suggestion = (
-            "Confirm the site is reachable over HTTPS from outside "
-            "networks and does not block or challenge automated, "
-            "well-behaved crawlers at the network or WAF level."
+            "Verify in your WAF/CDN that verified AI search crawlers are "
+            "allowlisted via official IP/rDNS verification, or re-run with "
+            "--html-file <saved_page.html> to audit the rendered page offline."
         )
 
     return [
@@ -349,6 +352,88 @@ def _build_schema_findings(schema_results: list[SchemaExtractionResult]) -> list
     return findings
 
 
+def _build_geo_crawler_findings(sitemap_result: SitemapResult) -> list[Finding]:
+    """Generates GEO AI-crawler access (F-GEO-001/002) and /llms.txt (F-GEO-003) findings."""
+    findings: list[Finding] = []
+
+    ai_access = getattr(sitemap_result, "ai_crawler_access", None)
+    if ai_access is not None:
+        if ai_access.search_bots_blocked:
+            blocked_str = ", ".join(ai_access.search_bots_blocked)
+            allowed_str = ", ".join(ai_access.search_bots_allowed) if ai_access.search_bots_allowed else "none"
+            findings.append(
+                Finding(
+                    id="F-GEO-001",
+                    title="robots.txt blocks AI search/citation crawlers",
+                    severity="high",
+                    evidence=(
+                        f"robots.txt disallows root crawling for AI search/citation bot(s): {blocked_str}. "
+                        f"Allowed search bot(s): {allowed_str}."
+                    ),
+                    suggested_action=SuggestedAction(
+                        summary=(
+                            f"If AI search visibility and citations are desired, add explicit "
+                            f"Allow: / rules in robots.txt for: {blocked_str}."
+                        ),
+                        priority="high",
+                    ),
+                    source_skill=SOURCE_SKILL_CRAWL_RENDER,
+                    confidence="high",
+                )
+            )
+
+        if ai_access.training_tokens_blocked:
+            blocked_str = ", ".join(ai_access.training_tokens_blocked)
+            findings.append(
+                Finding(
+                    id="F-GEO-002",
+                    title="robots.txt blocks AI training/control tokens",
+                    severity="medium",
+                    evidence=(
+                        f"robots.txt disallows AI training/control token(s): {blocked_str}. "
+                        "Note: blocking training bots is a valid policy choice and is separate "
+                        "from AI search/citation crawling."
+                    ),
+                    suggested_action=SuggestedAction(
+                        summary=(
+                            "Confirm this opt-out is intentional. Keep search bots allowed "
+                            "(OAI-SearchBot, Claude-SearchBot, PerplexityBot, Googlebot) if you "
+                            "want live AI citations without permitting model training."
+                        ),
+                        priority="medium",
+                    ),
+                    source_skill=SOURCE_SKILL_CRAWL_RENDER,
+                    confidence="high",
+                )
+            )
+
+    llms_txt = getattr(sitemap_result, "llms_txt", None)
+    if llms_txt is not None and llms_txt.checked and not llms_txt.present:
+        detail = f" ({llms_txt.reason})" if llms_txt.reason else ""
+        findings.append(
+            Finding(
+                id="F-GEO-003",
+                title="No /llms.txt file found (optional GEO guide)",
+                severity="medium",
+                evidence=(
+                    f"No valid plain-text /llms.txt file was found{detail}. "
+                    "Note: /llms.txt is an emerging optional convention, not universally enforced."
+                ),
+                suggested_action=SuggestedAction(
+                    summary=(
+                        "Consider publishing a concise /llms.txt summarizing key brand facts, "
+                        "product pages, documentation, and canonical links for AI agents."
+                    ),
+                    priority="medium",
+                ),
+                source_skill=SOURCE_SKILL_CRAWL_RENDER,
+                confidence="low",
+            )
+        )
+
+    return findings
+
+
 def build_crawl_render_findings(
     site_url: str,
     sitemap_result: SitemapResult,
@@ -359,6 +444,7 @@ def build_crawl_render_findings(
     findings: list[Finding] = []
 
     findings.extend(_build_robots_findings(sitemap_result))
+    findings.extend(_build_geo_crawler_findings(sitemap_result))
     findings.extend(_build_render_diff_findings(render_diff_results))
     findings.extend(_build_schema_findings(schema_results))
 
