@@ -44,8 +44,8 @@ pip install -r requirements.txt
 # Live URL audit
 python3 scripts/run_audit.py https://example.com
 
-# Offline HTML audit (no network required; use - for stdin)
-python3 scripts/run_audit.py https://example.com --html-file page.html
+# Offline HTML + saved robots.txt audit (no network required; use - for stdin)
+python3 scripts/run_audit.py https://example.com --html-file page.html --robots-file robots.txt
 ```
 
 ---
@@ -69,6 +69,7 @@ python3 scripts/run_audit.py https://example.com --html-file page.html
 | Prefix | Source & meaning |
 |---|---|
 | `F-ROB-` | `crawl-render-audit` — `robots.txt` / sitemap issues |
+| `F-GEO-` | `crawl-render-audit` — AI search/citation bot blocks (`F-GEO-001`), training token opt-outs (`F-GEO-002`), optional `/llms.txt` (`F-GEO-003`) |
 | `F-CSR-` | `crawl-render-audit` — client-side-rendering content gaps |
 | `F-SCH-` | `crawl-render-audit` — structured data (schema) issues |
 | `F-STALE-` | `freshness-corroboration` — unlinked sitemap / legacy URLs |
@@ -100,6 +101,8 @@ cd skills && zip -r ../dist/audit-orchestrator.zip audit-orchestrator -x '*/test
 
 ## Notes & Limitations
 - **Recommend-only & `robots.txt`-compliant:** Never modifies a site, submits forms, or bypasses anti-bot challenges.
+- **WAF blocks ≠ AI bot blocks:** Major WAFs allowlist verified AI crawlers (`OAI-SearchBot`, `Claude-SearchBot`, `PerplexityBot`, `Googlebot`) via IP/rDNS verification while blocking unknown HTTP clients. A `F-ACCESS-001` WAF block means this unverified client was blocked — check your WAF verified-bot allowlists or run offline with `--html-file` + `--robots-file`.
 - **No bundled browser:** Without Chrome/Chromium on `PATH`, CSR checks fall back to static heuristics marked `confidence: "low"`.
+- **Tracking AI referrals:** Once AI search bots can crawl and cite your pages, platforms like ChatGPT append tracking parameters such as `utm_source=chatgpt.com` to outbound links so you can measure referral traffic in your analytics tool.
 - **Static HTML scope:** JS-rendered search overlays or dynamic pricing may not appear in static HTML.
 - **License:** MIT.

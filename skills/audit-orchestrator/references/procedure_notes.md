@@ -89,3 +89,8 @@ using this skill.
 - Replaced raw substring matching for `product:json_ld_schema` in `shared/page_classifier.py` with `_extract_top_level_jsonld_types()` so nested `Product` markers (e.g. `NewsArticle.isPartOf` subscription paywall schema) do not misclassify articles as products.
 - Added `article:json_ld_schema` and `article:og_type` signals.
 - Re-synced `_vendor/` bundles across all 5 skills, added 2 general regression tests, rebuilt release zips, and verified live on `thehindu.com` and `adobe.com`.
+
+## Done (Step 42 — GEO AI-Crawler Audit, /llms.txt & Verified-Bot WAF Guidance)
+- Executed in 6 small local commits (`bc9820e` -> `ae3311d` + docs commit).
+- Added AI-crawler `robots.txt` access matrix (`F-GEO-001` search/citation bots, `F-GEO-002` training/control tokens), budget-aware `/llms.txt` check (`F-GEO-003`), smarter WAF `F-ACCESS-001` verified-bot guidance, and `--robots-file` offline support.
+- Verified live across 8 sites (exact match against raw `bbc.com`/`thehindu.com` `robots.txt`, `stripe.com` 69 KB `/llms.txt`, `adobe.com` 403 `/llms.txt`, `nytimes.com` WAF guidance) and `201 passed, 6 deselected` offline.
