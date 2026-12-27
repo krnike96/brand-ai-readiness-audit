@@ -27,10 +27,15 @@ for _p in (AO_SCRIPTS_DIR, PROJECT_ROOT):
 from report_builder import Finding
 from skill_invocation import SiteSkillResults
 
+from shared.confidence import (
+    DEFAULT_LOW_CONFIDENCE_RATIO_THRESHOLD,
+    compute_completion_confidence,
+)
+
 # ── Named constants ──────────────────────────────────────────────
 CRAWL_PHASE_BUDGET_SECONDS: int = 90
 GLOBAL_AUDIT_BUDGET_SECONDS: int = 270
-PARTIAL_RATIO_LOW_CONFIDENCE_THRESHOLD: float = 0.5
+PARTIAL_RATIO_LOW_CONFIDENCE_THRESHOLD: float = DEFAULT_LOW_CONFIDENCE_RATIO_THRESHOLD
 
 
 # ── Pydantic models for final validation ────────────────────────
@@ -114,17 +119,11 @@ def compute_audit_confidence(site_results: SiteSkillResults) -> str:
     if legacy_res is None or getattr(legacy_res, "status", None) != "ok":
         partial_or_none_count += 1
 
-    if total_slots == 0:
-        return "low"
-
-    if partial_or_none_count == 0:
-        return "high"
-
-    ratio = partial_or_none_count / total_slots
-    if ratio >= PARTIAL_RATIO_LOW_CONFIDENCE_THRESHOLD:
-        return "low"
-
-    return "medium"
+    return compute_completion_confidence(
+        total_slots,
+        partial_or_none_count,
+        low_threshold=PARTIAL_RATIO_LOW_CONFIDENCE_THRESHOLD,
+    )
 
 
 def assemble_final_report(

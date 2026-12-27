@@ -167,6 +167,27 @@ def _extract_schema_facts(
                     _extract_schema_facts(item, brand_names, product_names, prices)
 
 
+def _extract_brand_from_title(title_text: str) -> str | None:
+    """Extracts the likely brand segment from a page <title>, ignoring marketing taglines.
+
+    Splits common title separators (|, —, –, :, ' - ') and returns the shortest
+    non-empty edge segment when a separator is present, or None if the title is
+    empty or looks like a long sentence rather than a brand name.
+    """
+    cleaned = title_text.strip()
+    if not cleaned:
+        return None
+
+    parts = [p.strip() for p in re.split(r"\s*(?:\||—|–|:|\s-\s)\s*", cleaned) if p.strip()]
+    if len(parts) >= 2:
+        # Real sites put the brand either first ("Acme: Cloud Tools") or last ("Pricing | Acme").
+        candidates = [parts[0], parts[-1]]
+        shortest = min(candidates, key=len)
+        return shortest if len(shortest.split()) <= 5 else None
+
+    return cleaned if len(cleaned.split()) <= 5 else None
+
+
 def _extract_target_facts(html: str, url: str) -> list[ExtractedFact]:
     """Extracts target page facts (brand_name, product_name, price)."""
     facts: list[ExtractedFact] = []
@@ -188,25 +209,39 @@ def _extract_target_facts(html: str, url: str) -> list[ExtractedFact]:
     except Exception:  # noqa: BLE001, S110
         pass
 
-    # 2. Title tag extraction
-    title_text: str | None = None
+    # 2. og:site_name and fallback <title> brand extraction
+    og_site_name: str | None = None
+    title_brand: str | None = None
     try:
         soup = BeautifulSoup(html, "lxml")
+        og_tag = soup.find("meta", attrs={"property": re.compile(r"^og:site_name$", re.IGNORECASE)}) or soup.find(
+            "meta", attrs={"name": re.compile(r"^og:site_name$", re.IGNORECASE)}
+        )
+        if og_tag:
+            og_raw = og_tag.get("content")
+            if isinstance(og_raw, str) and og_raw.strip():
+                og_site_name = og_raw.strip()
+
         title_elem = soup.find("title")
         if title_elem and title_elem.text and title_elem.text.strip():
-            title_text = title_elem.text.strip()
+            title_brand = _extract_brand_from_title(title_elem.text)
     except Exception:  # noqa: BLE001, S110
         pass
 
-    # Build brand_name facts (from JSON-LD and title separately if they differ)
+    # Prefer structured Organization/Brand names, then og:site_name, and only fall
+    # back to a cleaned <title> brand segment when no explicit brand signal exists.
     seen_brands: set[str] = set()
     for b in brand_names:
         if b not in seen_brands:
             seen_brands.add(b)
             facts.append(ExtractedFact(fact_type="brand_name", value=b, source="target_page"))
 
-    if title_text and title_text not in seen_brands:
-        facts.append(ExtractedFact(fact_type="brand_name", value=title_text, source="target_page"))
+    if og_site_name and og_site_name not in seen_brands:
+        seen_brands.add(og_site_name)
+        facts.append(ExtractedFact(fact_type="brand_name", value=og_site_name, source="target_page"))
+
+    if not seen_brands and title_brand:
+        facts.append(ExtractedFact(fact_type="brand_name", value=title_brand, source="target_page"))
 
     # Build product_name facts
     for p in product_names:

@@ -3,10 +3,10 @@
 Callable two ways, so the invoking agent can use whichever its
 environment supports:
 
-1. As a subprocess: ``python3 run_audit.py <url>`` — prints the final
-   JSON report to stdout, and ONLY the JSON report (no other output on
-   stdout; diagnostics go to stderr) so a calling agent can safely
-   capture and parse stdout directly.
+1. As a subprocess: ``python3 run_audit.py <url> [options]`` — prints
+   the final JSON report to stdout, and ONLY the JSON report (no other
+   output on stdout; diagnostics go to stderr) so a calling agent can
+   safely capture and parse stdout directly.
 2. As an importable function: ``from run_audit import run_audit;
    report = run_audit("https://example.com")`` — returns the report as
    a Python dict (already JSON-serializable), for an agent that
@@ -15,6 +15,8 @@ environment supports:
 
 from __future__ import annotations
 
+import argparse
+import importlib.util
 import json
 import sys
 import time
@@ -43,7 +45,7 @@ for _p in (
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from crawl_orchestration import crawl_site
+from crawl_orchestration import MAX_SAMPLE_PAGES, crawl_site
 from legacy_url_discovery import (  # type: ignore[import-not-found]
     LegacyDiscoveryResult,
 )
@@ -65,6 +67,12 @@ from skill_invocation import SiteSkillResults, run_all_skills
 from shared.http_client import HttpClient
 
 DEFAULT_SCHEME = "https"
+REQUIRED_MODULES: tuple[str, ...] = ("bs4", "extruct", "lxml", "pydantic", "requests")
+
+
+def check_dependencies() -> list[str]:
+    """Returns a list of missing required third-party Python module names."""
+    return [mod for mod in REQUIRED_MODULES if importlib.util.find_spec(mod) is None]
 
 
 def validate_url(url: str) -> str:
@@ -140,7 +148,15 @@ def _build_skills_run_summary(site_results: SiteSkillResults) -> list[dict[str, 
     return summary
 
 
-def run_audit(url: str) -> dict[str, Any]:
+def run_audit(
+    url: str,
+    *,
+    max_pages: int = MAX_SAMPLE_PAGES,
+    timeout: float = 8.0,
+    budget: int = 40,
+    user_agent: str | None = None,
+    enable_wayback: bool = True,
+) -> dict[str, Any]:
     """Runs a full brand AI-readiness audit against the given URL.
 
     Returns a dict matching the fixed report schema (see
@@ -150,8 +166,12 @@ def run_audit(url: str) -> dict[str, Any]:
     domain = _domain_from_url(validated_url)
     start_time = time.monotonic()
 
-    client = HttpClient()
-    crawl_result = crawl_site(domain, client)
+    client_kwargs: dict[str, Any] = {"timeout": timeout, "request_budget": budget}
+    if user_agent:
+        client_kwargs["user_agent"] = user_agent
+    client = HttpClient(**client_kwargs)
+
+    crawl_result = crawl_site(domain, client, max_sample_pages=max_pages)
 
     access_findings = _build_crawl_access_findings(crawl_result)
     if access_findings:
@@ -177,7 +197,7 @@ def run_audit(url: str) -> dict[str, Any]:
             skills_run=[],
         )
 
-    site_results = run_all_skills(crawl_result, client)
+    site_results = run_all_skills(crawl_result, client, enable_wayback=enable_wayback)
 
     render_diff_results = [
         p.render_diff for p in site_results.per_page if p.render_diff is not None
@@ -227,21 +247,89 @@ def run_audit(url: str) -> dict[str, Any]:
     return assemble_final_report(validated_url, deduped, confidence, skills_run)
 
 
-def main() -> int:
+def _build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Run the brand AI-readiness audit marketplace against a target URL.",
+    )
+    parser.add_argument("url", nargs="?", help="Target website URL or bare domain")
+    parser.add_argument(
+        "--max-pages",
+        type=int,
+        default=MAX_SAMPLE_PAGES,
+        help=f"Max sample pages to crawl beyond the homepage (default: {MAX_SAMPLE_PAGES})",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=8.0,
+        help="Per-request HTTP timeout in seconds (default: 8.0)",
+    )
+    parser.add_argument(
+        "--budget",
+        type=int,
+        default=40,
+        help="Total HTTP request budget across the audit (default: 40)",
+    )
+    parser.add_argument(
+        "--user-agent",
+        default=None,
+        help="Optional custom User-Agent header value",
+    )
+    parser.add_argument(
+        "--no-wayback",
+        action="store_true",
+        help="Skip Wayback Machine CDX lookup during legacy URL discovery",
+    )
+    parser.add_argument(
+        "--pretty",
+        action="store_true",
+        help="Pretty-print JSON output (JSON is always indented by default for readability)",
+    )
+    parser.add_argument(
+        "--check-deps",
+        action="store_true",
+        help="Verify required third-party Python dependencies are installed and exit",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint. Prints ONLY the JSON report to stdout.
 
     Exit code 0 on success, 1 on invalid input or an unhandled error,
     with the error message on stderr, never stdout.
     """
-    if len(sys.argv) < 2:
+    parser = _build_arg_parser()
+    args = parser.parse_args(argv)
+
+    if args.check_deps:
+        missing = check_dependencies()
+        payload = {"ok": not missing, "missing": missing, "required": list(REQUIRED_MODULES)}
+        json.dump(payload, sys.stdout, indent=2)
+        sys.stdout.write("\n")
+        if missing:
+            print(
+                f"Error: missing required modules: {', '.join(missing)}. "
+                "Install them with: pip install -r requirements.txt",
+                file=sys.stderr,
+            )
+            return 1
+        return 0
+
+    if not args.url:
         print("Error: missing required URL argument.", file=sys.stderr)
         print("Usage: python3 run_audit.py <url>", file=sys.stderr)
         return 1
 
-    url = sys.argv[1]
-
     try:
-        report = run_audit(url)
+        report = run_audit(
+            args.url,
+            max_pages=args.max_pages,
+            timeout=args.timeout,
+            budget=args.budget,
+            user_agent=args.user_agent,
+            enable_wayback=not args.no_wayback,
+        )
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

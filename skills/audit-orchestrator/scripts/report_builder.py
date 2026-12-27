@@ -108,28 +108,42 @@ def _build_crawl_access_findings(crawl_result: CrawlResult) -> list[Finding]:
     if homepage is None or homepage.fetch_status == "ok":
         return []
 
+    detail_suffix = f" Detail: {homepage.fetch_reason}" if homepage.fetch_reason else ""
+
     if homepage.fetch_status == "skipped_robots":
-        evidence = (
-            f"The homepage ({homepage.url}) could not be crawled: "
-            f"robots.txt was unreachable or blocked (e.g. by a WAF or "
-            f"anti-bot challenge), and per this audit's fail-safe "
-            f"policy, the domain was treated as fully disallowed for "
-            f"this run rather than risk crawling against its wishes. "
-            f"No other checks in this audit could be run against this "
-            f"site as a result."
-        )
-        suggestion = (
-            "Confirm robots.txt itself is reachable to automated "
-            "clients (not blocked by the same WAF/anti-bot protection "
-            "guarding the rest of the site) — a robots.txt that "
-            "cannot be fetched at all makes the entire site "
-            "unreadable to compliant crawlers and AI assistants "
-            "alike, not just to this audit."
-        )
+        reason_lower = (homepage.fetch_reason or "").lower()
+        if "disallowed by robots.txt" in reason_lower:
+            evidence = (
+                f"The homepage ({homepage.url}) was skipped because the site's "
+                f"robots.txt explicitly disallows crawling this path for our "
+                f"User-Agent.{detail_suffix} No other checks were run."
+            )
+            suggestion = (
+                "If AI crawler visibility is desired, review the Disallow rules "
+                "in robots.txt for your public pages."
+            )
+        else:
+            evidence = (
+                f"The homepage ({homepage.url}) could not be crawled: "
+                f"robots.txt was unreachable or blocked (e.g. by a WAF or "
+                f"anti-bot challenge), and per this audit's fail-safe "
+                f"policy, the domain was treated as fully disallowed for "
+                f"this run rather than risk crawling against its wishes.{detail_suffix} "
+                f"No other checks in this audit could be run against this "
+                f"site as a result."
+            )
+            suggestion = (
+                "Confirm robots.txt itself is reachable to automated "
+                "clients (not blocked by the same WAF/anti-bot protection "
+                "guarding the rest of the site) — a robots.txt that "
+                "cannot be fetched at all makes the entire site "
+                "unreadable to compliant crawlers and AI assistants "
+                "alike, not just to this audit."
+            )
     else:
         evidence = (
             f"The homepage ({homepage.url}) could not be reached "
-            f"(status: {homepage.fetch_status}). No other checks in "
+            f"(status: {homepage.fetch_status}).{detail_suffix} No other checks in "
             f"this audit could be run against this site as a result."
         )
         suggestion = (
@@ -237,13 +251,16 @@ def _build_render_diff_findings(render_diff_results: list[RenderDiffResult]) -> 
                 id="F-CSR-001",
                 title="Client-side rendering content gap detected (static heuristic)",
                 severity="high",
-                evidence=f"Client-side rendering content gap detected across {heuristic_count} pages via static bundle and text sparsity heuristics.",
+                evidence=(
+                    f"Client-side rendering content gap detected across {heuristic_count} pages via static bundle and "
+                    "text sparsity heuristics (no headless browser render performed; verify with real browser)."
+                ),
                 suggested_action=SuggestedAction(
-                    summary="Implement server-side rendering (SSR) or static pre-rendering for core page content.",
+                    summary="Verify rendered vs static HTML in a browser and implement SSR or static pre-rendering for core page content.",
                     priority="high",
                 ),
                 source_skill=SOURCE_SKILL_CRAWL_RENDER,
-                confidence="high",
+                confidence="low",
             )
         )
     elif heuristic_count == 1:
@@ -333,29 +350,30 @@ def _build_legacy_url_findings(legacy_result: LegacyDiscoveryResult) -> list[Fin
 
     if legacy_result.total_discovered_count > count:
         evidence = (
-            f"Found {legacy_result.total_discovered_count} legacy URL(s) still "
-            f"reachable and absent from current navigation, discovered via "
-            f"{tier} (showing first {count})."
+            f"Found {legacy_result.total_discovered_count} URL(s) absent from homepage and sampled "
+            f"page navigation, discovered via {tier} (showing first {count})."
         )
     else:
         evidence = (
-            f"Found {legacy_result.total_discovered_count} legacy URL(s) still "
-            f"reachable and absent from current navigation, discovered via "
-            f"{tier}."
+            f"Found {legacy_result.total_discovered_count} URL(s) absent from homepage and sampled "
+            f"page navigation, discovered via {tier}."
         )
 
     findings.append(
         Finding(
             id="F-STALE-001",
-            title="Reachable legacy URLs detected",
+            title="Unlinked sitemap or legacy URLs detected",
             severity="medium",
             evidence=evidence,
             suggested_action=SuggestedAction(
-                summary=f"Implement 301 redirects or deprecate the {legacy_result.total_discovered_count} legacy URL(s) discovered via {tier}.",
+                summary=(
+                    f"Review the {legacy_result.total_discovered_count} unlinked URL(s) discovered via {tier}: "
+                    "add internal links to active pages, or redirect/remove outdated ones."
+                ),
                 priority="medium",
             ),
             source_skill=SOURCE_SKILL_FRESHNESS,
-            confidence="high",
+            confidence="low" if tier == "sitemap_orphan" else "high",
         )
     )
 
@@ -399,6 +417,7 @@ def _build_staleness_findings(
     mismatch_count = len(mismatched_comparisons)
     if has_stale_signal:
         severity: Severity = "high" if mismatch_count >= MISMATCHED_FACTS_HIGH_SEVERITY_THRESHOLD else "medium"
+        title = "Outdated page content detected via cross-source corroboration"
         mismatch_details = "; ".join(
             f"{c.fact_type}: page states '{c.target_value}', but external source states '{c.external_value}'"
             for c in mismatched_comparisons
@@ -406,6 +425,7 @@ def _build_staleness_findings(
         evidence = f"{mismatch_details}. Page metadata age: {max_age_days} days."
     else:
         severity = "medium"
+        title = "Cross-source brand/fact mismatch detected"
         mismatch_details = "; ".join(
             f"{c.fact_type}: page states '{c.target_value}', but external source states '{c.external_value}'"
             for c in mismatched_comparisons
@@ -415,7 +435,7 @@ def _build_staleness_findings(
     findings.append(
         Finding(
             id="F-FRESH-001",
-            title="Outdated page content detected via cross-source corroboration",
+            title=title,
             severity=severity,
             evidence=evidence,
             suggested_action=SuggestedAction(

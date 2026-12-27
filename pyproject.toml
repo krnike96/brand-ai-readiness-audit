@@ -1,0 +1,15 @@
+[tool.pytest.ini_options]
+pythonpath = ["."]
+addopts = "--import-mode=importlib -m 'not live and not browser'"
+markers = [
+    "live: requires outbound internet access to real websites",
+    "browser: requires a local Chromium/Chrome binary on PATH",
+]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true

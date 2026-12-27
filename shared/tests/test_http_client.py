@@ -3,11 +3,13 @@
 import time
 from unittest.mock import MagicMock, patch
 
+import pytest
 import requests
 
 from shared.http_client import HttpClient, is_waf_blocked
 
 
+@pytest.mark.live
 def test_basic_fetch_succeeds():
     client = HttpClient(timeout=8.0)
     result = client.fetch("https://example.com/")
@@ -16,6 +18,7 @@ def test_basic_fetch_succeeds():
     assert result.text is not None and len(result.text) > 0
 
 
+@pytest.mark.live
 def test_robots_txt_disallow_honored():
     client = HttpClient()
     budget_before = client.requests_remaining()
@@ -50,6 +53,7 @@ def test_timeout_behavior():
     assert elapsed < 3.0
 
 
+@pytest.mark.live
 def test_rate_limiting_enforced():
     min_delay = 0.4
     client = HttpClient(min_delay_seconds=min_delay)
@@ -64,6 +68,7 @@ def test_rate_limiting_enforced():
     assert elapsed >= min_delay
 
 
+@pytest.mark.live
 def test_request_budget_enforced():
     # Construct client with request_budget=2 (1 for robots.txt, 1 for page fetch)
     client = HttpClient(request_budget=2)
@@ -103,6 +108,7 @@ def test_waf_detection_classifier():
     assert is_waf_blocked(status_code=200, text="<html><body><h1>Welcome</h1></body></html>") is False
 
 
+@pytest.mark.live
 def test_robots_txt_fetch_counts_against_budget():
     client = HttpClient(request_budget=1)
     assert client.requests_remaining() == 1

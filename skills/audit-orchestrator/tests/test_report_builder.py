@@ -122,8 +122,8 @@ def test_render_gap_multi_page_static_heuristic():
     assert len(csr_findings) == 1
     assert csr_findings[0].id == "F-CSR-001"
     assert csr_findings[0].severity == "high"
-    assert csr_findings[0].confidence == "high"
-    assert not csr_findings[0].evidence.startswith("(single-signal, lower confidence):")
+    assert csr_findings[0].confidence == "low"
+    assert "no headless browser render performed" in csr_findings[0].evidence
 
 
 def test_render_gap_single_page_real_render():
@@ -305,7 +305,7 @@ def test_legacy_url_candidates_found_medium_finding():
     assert len(stale_findings) == 1
     assert stale_findings[0].id == "F-STALE-001"
     assert stale_findings[0].severity == "medium"
-    assert "2 legacy URL(s)" in stale_findings[0].evidence
+    assert "2 URL(s)" in stale_findings[0].evidence
     assert "sitemap_orphan" in stale_findings[0].evidence
 
 
@@ -831,7 +831,7 @@ def test_legacy_url_evidence_shows_showing_first_when_over_cap():
     stale_findings = [f for f in findings if f.id.startswith("F-STALE-")]
     assert len(stale_findings) == 1
     evidence = stale_findings[0].evidence
-    assert "120 legacy URL(s)" in evidence
+    assert "120 URL(s)" in evidence
     assert "(showing first 50)" in evidence
     summary = stale_findings[0].suggested_action.summary
     assert "120" in summary
@@ -855,7 +855,7 @@ def test_legacy_url_evidence_does_not_show_showing_first_when_under_cap():
     stale_findings = [f for f in findings if f.id.startswith("F-STALE-")]
     assert len(stale_findings) == 1
     evidence = stale_findings[0].evidence
-    assert "12 legacy URL(s)" in evidence
+    assert "12 URL(s)" in evidence
     assert "showing first" not in evidence
 
 

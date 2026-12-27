@@ -52,17 +52,37 @@ before being returned.
 
 ## Usage
 
-Callable either as a subprocess:
+### Full audit (orchestrator)
+
+First check dependencies:
 
 ```bash
-python3 skills/audit-orchestrator/scripts/run_audit.py <url>
+python3 skills/audit-orchestrator/scripts/run_audit.py --check-deps
 ```
 
-which prints the JSON report to stdout, or as a direct Python import:
+Run as a subprocess:
+
+```bash
+python3 skills/audit-orchestrator/scripts/run_audit.py <url> \
+  [--max-pages 15] [--timeout 8] [--budget 40] [--user-agent STR] [--no-wayback] [--pretty]
+```
+
+which prints ONLY the JSON report to stdout, or import directly in Python:
 
 ```python
 from run_audit import run_audit
 report = run_audit("<url>")
+```
+
+### Standalone sub-skills
+
+Each detection skill can also be invoked independently on a single URL:
+
+```bash
+python3 skills/crawl-render-audit/scripts/run_skill.py <url> [--pretty]
+python3 skills/freshness-corroboration/scripts/run_skill.py <url> [--expected-name "Brand"] [--no-wayback] [--pretty]
+python3 skills/engagement-audit/scripts/run_skill.py <url> [--pretty]
+python3 skills/identity-clarity-audit/scripts/run_skill.py <url> [--pretty]
 ```
 
 ## Output
@@ -72,7 +92,8 @@ counts by severity, and a `findings` array (each with `id`, `title`,
 `severity`, `evidence`, `suggested_action`, plus `confidence` and
 `source_skill`), an overall `audit_confidence`, and a `skills_run`
 summary. See `skills/audit-orchestrator/references/report_schema.json`
-for the exact schema.
+for the formal JSON Schema and `references/example_report.json` for a
+sample payload.
 
 ## Finding ID prefixes
 
@@ -93,16 +114,25 @@ needing `source_skill` parsed separately:
 | `F-ID-` | identity-clarity-audit — brand/category ambiguity |
 | `F-ACCESS-` | audit-orchestrator — the site itself could not be crawled at all |
 
+## Development & Testing
+
+```bash
+pytest                          # offline unit suite (live/browser tests excluded by default)
+pytest -m "live or browser"     # opt-in live-network and local Chromium checks
+```
+
+`pyproject.toml` configures `pytest` (`pythonpath = ["."]`, `--import-mode=importlib`),
+`ruff`, and `mypy`.
+
 ## Notes
 
 - Runs in a plain Python 3.10+ environment. A local headless-browser
-  binary is used opportunistically by crawl-render-audit for
-  higher-confidence rendering checks when available, and the
-  marketplace degrades gracefully — never silently — to a
-  lower-confidence static-analysis fallback when it isn't, which is
-  expected in a sandboxed runtime.
+  binary is used opportunistically by `crawl-render-audit` for
+  higher-confidence rendering checks when available; without one,
+  static-heuristic CSR findings are always emitted with
+  `confidence: "low"` and a note to verify in a real browser.
+- `robots.txt` is strictly respected on every fetch (including fail-safe
+  handling when `robots.txt` is blocked or unreachable).
 - Detection thresholds were informed by testing against a diverse set
-  of real, live websites across several categories (e-commerce, SaaS,
-  blogs, news/media, corporate) rather than tuned to any specific
-  example, per the brief's guidance to design for patterns that
-  generalize rather than fit to examples.
+  of real, live websites across several categories rather than tuned to
+  any single example.

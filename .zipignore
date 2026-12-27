@@ -8,8 +8,12 @@ field-research/
 __pycache__/
 *.pyc
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 .git/
 requirements-dev.txt
+pyproject.toml
+codebase.txt
 skills/audit-orchestrator/references/procedure_notes.md
 .DS_Store
 Brand_AI_Readiness_Audit_SSOT.docx

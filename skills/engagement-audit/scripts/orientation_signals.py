@@ -18,8 +18,10 @@ APPLICABLE_HEADING_PAGE_TYPES: tuple[str, ...] = ("product", "article")
 APPLICABLE_KEY_FACTS_PAGE_TYPES: tuple[str, ...] = ("product",)
 
 MIN_HEADING_WORD_LEN: int = 4  # length > 3 characters (4 or more)
-BREADCRUMB_SEPARATORS_REGEX = re.compile(r"\b\w+[\s\xa0]*[>/»][\s\xa0]*\w+", re.IGNORECASE)
+BREADCRUMB_SEPARATORS_REGEX = re.compile(r"\b\w+[\s\xa0]*[>/»→][\s\xa0]*\w+", re.IGNORECASE)
+BREADCRUMB_ATTR_REGEX = re.compile(r"breadcrumb", re.IGNORECASE)
 MIN_BREADCRUMB_LIST_ITEMS: int = 2
+MAX_NAV_OL_BREADCRUMB_ITEMS: int = 10
 
 
 @dataclass
@@ -38,19 +40,44 @@ class OrientationSignals:
 
 
 def _check_schema_breadcrumbs(extracted: dict[str, Any]) -> bool:
-    """Recursively checks if any extracted structured data block contains BreadcrumbList schema."""
+    """Checks if any extracted structured data block (including @graph items) contains BreadcrumbList schema."""
     if not extracted or not isinstance(extracted, dict):
         return False
 
     for syntax_blocks in extracted.values():
-        if isinstance(syntax_blocks, list):
-            for block in syntax_blocks:
-                if isinstance(block, dict):
-                    stype = block.get("@type") or block.get("type") or ""
-                    if isinstance(stype, list):
-                        stype = stype[0] if stype else ""
-                    if isinstance(stype, str) and stype.lower() == "breadcrumblist":
-                        return True
+        if not isinstance(syntax_blocks, list):
+            continue
+        for block in syntax_blocks:
+            if not isinstance(block, dict):
+                continue
+            graph = block.get("@graph")
+            items = graph if isinstance(graph, list) else [block]
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                stype = item.get("@type") or item.get("type") or ""
+                if isinstance(stype, list):
+                    stype = stype[0] if stype else ""
+                if isinstance(stype, str) and stype.split("/")[-1].lower() == "breadcrumblist":
+                    return True
+    return False
+
+
+def _has_breadcrumb_marker(elem: Any) -> bool:
+    """Returns True if an element has an explicit breadcrumb class, id, aria-label, or itemtype."""
+    raw_class = elem.get("class")
+    class_str = " ".join(str(c) for c in raw_class) if isinstance(raw_class, list) else str(raw_class or "")
+    id_str = str(elem.get("id") or "")
+    aria_str = str(elem.get("aria-label") or "")
+    itemtype_str = str(elem.get("itemtype") or "")
+    return bool(BREADCRUMB_ATTR_REGEX.search(f"{class_str} {id_str} {aria_str} {itemtype_str}"))
+
+
+def _is_inside_header_or_footer(elem: Any) -> bool:
+    """Returns True if elem is nested inside a <header> or <footer> landmark."""
+    for parent in elem.parents:
+        if getattr(parent, "name", None) in ("header", "footer"):
+            return True
     return False
 
 
@@ -72,9 +99,10 @@ def _check_breadcrumbs(html: str, url: str, page_type: str) -> tuple[bool, str |
         soup = BeautifulSoup(html, "lxml")
         elements = soup.find_all(["nav", "div", "section", "p", "ol", "ul"])
         for elem in elements:
-            class_attr = str(elem.get("class") or "").lower()
             tag_name = (elem.name or "").lower()
-            if tag_name == "nav" or "breadcrumb" in class_attr:
+            explicit_marker = _has_breadcrumb_marker(elem)
+
+            if explicit_marker:
                 elem_text = elem.get_text()
                 if BREADCRUMB_SEPARATORS_REGEX.search(elem_text):
                     return True, "visible_text"
@@ -82,6 +110,19 @@ def _check_breadcrumbs(html: str, url: str, page_type: str) -> tuple[bool, str |
                 non_trivial_items = [li for li in list_items if li.get_text(strip=True)]
                 if len(non_trivial_items) >= MIN_BREADCRUMB_LIST_ITEMS:
                     return True, "visible_text"
+            elif tag_name == "nav":
+                elem_text = elem.get_text()
+                if BREADCRUMB_SEPARATORS_REGEX.search(elem_text):
+                    return True, "visible_text"
+                # Ordered lists (<ol>) inside a non-header/non-footer <nav> are the
+                # semantic HTML pattern for breadcrumbs; unordered <ul> nav menus are not.
+                if not _is_inside_header_or_footer(elem):
+                    for ol_elem in elem.find_all("ol"):
+                        non_trivial_items = [
+                            li for li in ol_elem.find_all("li") if li.get_text(strip=True)
+                        ]
+                        if MIN_BREADCRUMB_LIST_ITEMS <= len(non_trivial_items) <= MAX_NAV_OL_BREADCRUMB_ITEMS:
+                            return True, "visible_text"
     except Exception:  # noqa: BLE001, S110
         pass
 
@@ -217,12 +258,24 @@ def _check_heading_clarity(soup: BeautifulSoup, url: str, page_type: str) -> boo
     return bool(meaningful_overlap)
 
 
+def _extract_visible_text(html_text: str) -> str:
+    """Extracts visible text from HTML, excluding script/style/noscript/template tags."""
+    try:
+        soup = BeautifulSoup(html_text, "lxml")
+        for tag in soup(["script", "style", "noscript", "template"]):
+            tag.decompose()
+        return soup.get_text(separator=" ")
+    except Exception:  # noqa: BLE001
+        return html_text
+
+
 def _check_key_fact_visibility(html_text: str, page_type: str) -> bool | None:
     """Checks whether key facts (price pattern) are visible on product pages without interaction."""
     if page_type not in APPLICABLE_KEY_FACTS_PAGE_TYPES:
         return None
 
-    return bool(PRICE_REGEX.search(html_text))
+    visible_text = _extract_visible_text(html_text)
+    return bool(PRICE_REGEX.search(visible_text))
 
 
 def audit_orientation_signals(

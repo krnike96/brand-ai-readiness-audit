@@ -1,0 +1,31 @@
+{
+  "site": "https://example.com",
+  "audited_at": "2026-09-20T14:32:00Z",
+  "summary": {
+    "total_findings": 1,
+    "critical": 0,
+    "high": 1,
+    "medium": 0
+  },
+  "findings": [
+    {
+      "id": "F-SCH-001",
+      "title": "Missing or incomplete Product structured data",
+      "severity": "high",
+      "evidence": "Crawled 12 product pages; 0/12 contain complete Product schema markup.",
+      "suggested_action": {
+        "summary": "Add Product/Offer JSON-LD with name and offers to the 12 product page(s) currently missing it.",
+        "priority": "high"
+      },
+      "source_skill": "crawl-render-audit",
+      "confidence": "high"
+    }
+  ],
+  "audit_confidence": "medium",
+  "skills_run": [
+    { "skill": "crawl-render-audit", "status": "ok" },
+    { "skill": "freshness-corroboration", "status": "partial" },
+    { "skill": "engagement-audit", "status": "ok" },
+    { "skill": "identity-clarity-audit", "status": "ok" }
+  ]
+}

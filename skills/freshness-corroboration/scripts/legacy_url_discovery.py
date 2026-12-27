@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urldefrag, urlparse
 
 from shared.http_client import FetchResult, HttpClient
 
@@ -47,11 +47,25 @@ class LegacyDiscoveryResult:
     reason: str | None = None
 
 
+def _normalize_url_for_compare(url: str) -> str:
+    """Normalizes a URL for set membership comparisons (strips fragment, trailing slash, www.)."""
+    if not url or not isinstance(url, str):
+        return ""
+    clean, _ = urldefrag(url.strip())
+    parsed = urlparse(clean)
+    if not parsed.netloc:
+        return clean.rstrip("/").lower()
+    netloc = parsed.netloc.lower().removeprefix("www.")
+    path = parsed.path.rstrip("/") or "/"
+    query = f"?{parsed.query}" if parsed.query else ""
+    return f"{netloc}{path}{query}"
+
+
 def _tier1_from_sitemap(
     sitemap_result: SitemapResult,
     current_nav_set: set[str],
 ) -> list[LegacyUrlCandidate]:
-    """Tier 1: Identify sitemap orphans (urls in sitemap but not in current navigation)."""
+    """Tier 1: Identify sitemap URLs absent from extracted homepage/sample navigation."""
     if not sitemap_result or not sitemap_result.discovered_page_urls:
         return []
 
@@ -59,8 +73,9 @@ def _tier1_from_sitemap(
     seen: set[str] = set()
 
     for url in sitemap_result.discovered_page_urls:
-        if url not in current_nav_set and url not in seen:
-            seen.add(url)
+        norm = _normalize_url_for_compare(url)
+        if norm not in current_nav_set and norm not in seen:
+            seen.add(norm)
             candidates.append(LegacyUrlCandidate(url=url, source="sitemap_orphan"))
 
     return candidates
@@ -78,8 +93,9 @@ def _tier2_from_internal_links(
     seen: set[str] = set()
 
     for url in crawled_internal_links:
-        if url not in current_nav_set and url not in seen:
-            seen.add(url)
+        norm = _normalize_url_for_compare(url)
+        if norm not in current_nav_set and norm not in seen:
+            seen.add(norm)
             candidates.append(LegacyUrlCandidate(url=url, source="internal_link_orphan"))
 
     return candidates
@@ -121,8 +137,9 @@ def _parse_wayback_cdx_json(
     for row in data[1:]:
         if isinstance(row, list) and len(row) > url_idx:
             orig_url = str(row[url_idx]).strip()
-            if orig_url and orig_url not in current_nav_set and orig_url not in seen:
-                seen.add(orig_url)
+            norm = _normalize_url_for_compare(orig_url)
+            if orig_url and norm not in current_nav_set and norm not in seen:
+                seen.add(norm)
                 candidates.append(LegacyUrlCandidate(url=orig_url, source="wayback"))
 
     return candidates
@@ -190,11 +207,18 @@ def discover_legacy_urls(
     sitemap_result: SitemapResult,
     current_nav_links: list[str],
     crawled_internal_links: list[str] | None = None,
+    *,
+    enable_wayback: bool = True,
 ) -> LegacyDiscoveryResult:
     """Discovers legacy URLs for a domain using a 4-tier discovery chain per SSOT §6.3."""
     try:
-        homepage_nav_set = set(current_nav_links or [])
-        nav_set = homepage_nav_set | set(crawled_internal_links or [])
+        homepage_nav_set = {
+            _normalize_url_for_compare(u) for u in (current_nav_links or []) if u
+        }
+        crawled_norm_set = {
+            _normalize_url_for_compare(u) for u in (crawled_internal_links or []) if u
+        }
+        nav_set = homepage_nav_set | crawled_norm_set
 
         # Tier 1: Sitemap orphans
         t1_candidates = _tier1_from_sitemap(sitemap_result, nav_set)
@@ -219,6 +243,15 @@ def discover_legacy_urls(
             )
 
         # Tier 3: Wayback Machine CDX API
+        if not enable_wayback:
+            return LegacyDiscoveryResult(
+                candidates=[],
+                tier_used=None,
+                total_discovered_count=0,
+                status="partial",
+                reason="no legacy-URL evidence in sitemap/internal links (Wayback disabled)",
+            )
+
         t3_candidates, t3_err = _tier3_from_wayback(domain, client, nav_set)
         if t3_err:
             return LegacyDiscoveryResult(

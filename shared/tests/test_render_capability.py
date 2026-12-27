@@ -93,6 +93,7 @@ def test_probe_render_capability_real_environment():
     assert isinstance(res.available, bool)
 
 
+@pytest.mark.browser
 def test_real_binary_success_path_unmocked():
     t0 = time.time()
     res = probe_render_capability(force_recheck=True)

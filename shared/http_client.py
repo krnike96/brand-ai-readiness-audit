@@ -72,7 +72,7 @@ class HttpClient:
 
     def __init__(
         self,
-        user_agent: str = "BrandAIReadinessAudit/1.0 (+https://github.com/example/brand-ai-readiness-audit)",
+        user_agent: str = "BrandAIReadinessAudit/1.0 (read-only audit; respects robots.txt)",
         timeout: float = 8.0,
         request_budget: int = 40,
         min_delay_seconds: float = 0.3,
@@ -88,6 +88,7 @@ class HttpClient:
         self._global_lock = threading.Lock()
         self._robots_cache: Dict[str, urllib.robotparser.RobotFileParser] = {}
         self._robots_unreachable: Dict[str, bool] = {}
+        self._robots_unreachable_reason: Dict[str, str] = {}
         self._domain_locks: Dict[str, threading.Lock] = {}
         self._domain_semaphores: Dict[str, threading.Semaphore] = {}
         self._domain_last_request: Dict[str, float] = {}
@@ -118,6 +119,7 @@ class HttpClient:
 
             if self._budget_remaining <= 0:
                 self._robots_unreachable[domain] = True
+                self._robots_unreachable_reason[domain] = "robots.txt fetch skipped — request budget exhausted"
                 return
 
             self._budget_remaining -= 1
@@ -139,12 +141,40 @@ class HttpClient:
                 rp.parse([])
                 with self._global_lock:
                     self._robots_cache[domain] = rp
+            elif is_waf_blocked(
+                status_code=resp.status_code,
+                headers=dict(resp.headers),
+                text=resp.text,
+            ):
+                with self._global_lock:
+                    self._robots_unreachable[domain] = True
+                    self._robots_unreachable_reason[domain] = (
+                        f"robots.txt unreachable (blocked by WAF/anti-bot challenge, HTTP {resp.status_code})"
+                    )
             else:
                 with self._global_lock:
                     self._robots_unreachable[domain] = True
-        except Exception:
+                    self._robots_unreachable_reason[domain] = (
+                        f"robots.txt unreachable (HTTP {resp.status_code})"
+                    )
+        except requests.Timeout:
             with self._global_lock:
                 self._robots_unreachable[domain] = True
+                self._robots_unreachable_reason[domain] = (
+                    "robots.txt unreachable (request timed out)"
+                )
+        except requests.RequestException as exc:
+            with self._global_lock:
+                self._robots_unreachable[domain] = True
+                self._robots_unreachable_reason[domain] = (
+                    f"robots.txt unreachable (network/TLS error: {exc})"
+                )
+        except Exception as exc:
+            with self._global_lock:
+                self._robots_unreachable[domain] = True
+                self._robots_unreachable_reason[domain] = (
+                    f"robots.txt unreachable ({exc})"
+                )
 
     def fetch(self, url: str) -> FetchResult:
         parsed = urllib.parse.urlparse(url)
@@ -159,10 +189,11 @@ class HttpClient:
 
         with self._global_lock:
             if domain in self._robots_unreachable:
+                detail = self._robots_unreachable_reason.get(domain, "robots.txt unreachable")
                 return FetchResult(
                     status="skipped_robots",
                     url=url,
-                    reason="robots.txt unreachable — treated as disallowed (fail-safe)",
+                    reason=f"{detail} — treated as disallowed (fail-safe)",
                 )
 
             rp = self._robots_cache.get(domain)

@@ -9,7 +9,7 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urldefrag, urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
@@ -113,7 +113,7 @@ def _extract_nav_links(html: str, base_url: str) -> list[str]:
                 ("#", "javascript:", "mailto:", "tel:")
             ):
                 continue
-            full_url = urljoin(base_url, href_clean)
+            full_url, _ = urldefrag(urljoin(base_url, href_clean))
             if full_url not in seen:
                 seen.add(full_url)
                 links.append(full_url)
@@ -121,6 +121,31 @@ def _extract_nav_links(html: str, base_url: str) -> list[str]:
         return []
 
     return links
+
+
+def _extract_same_host_links(pages: list[CrawledPage], domain: str) -> list[str]:
+    """Collects sample page URLs plus same-host <a href> links extracted from their HTML."""
+    normalized_domain = domain.lower().removeprefix("www.")
+    seen: set[str] = set()
+    collected: list[str] = []
+
+    def _add(url: str) -> None:
+        clean_url, _ = urldefrag(url)
+        if clean_url and clean_url not in seen:
+            seen.add(clean_url)
+            collected.append(clean_url)
+
+    for page in pages:
+        if page.url:
+            _add(page.url)
+        if not page.html:
+            continue
+        for link in _extract_nav_links(page.html, page.url):
+            link_host = urlparse(link).netloc.lower().removeprefix("www.")
+            if link_host == normalized_domain:
+                _add(link)
+
+    return collected
 
 
 def _derive_expected_entity_name(
@@ -268,6 +293,8 @@ def _run_page_skills(
 def _run_site_legacy_discovery(
     crawl_result: CrawlResult,
     client: HttpClient,
+    *,
+    enable_wayback: bool = True,
 ) -> LegacyDiscoveryResult | None:
     """Run once-per-site legacy URL discovery check."""
     if not crawl_result.homepage:
@@ -280,7 +307,7 @@ def _run_site_legacy_discovery(
     domain = homepage_url.replace("https://", "").replace("http://", "").split("/")[0]
 
     current_nav_links = _extract_nav_links(homepage_html, homepage_url)
-    crawled_internal_links = [p.url for p in crawl_result.sample_pages if p.url]
+    crawled_internal_links = _extract_same_host_links(crawl_result.sample_pages, domain)
 
     sitemap_res = crawl_result.sitemap_result
     if sitemap_res is None:
@@ -298,13 +325,19 @@ def _run_site_legacy_discovery(
             sitemap_res,
             current_nav_links,
             crawled_internal_links=crawled_internal_links,
+            enable_wayback=enable_wayback,
         )
     except Exception:  # noqa: BLE001
         return None
 
 
 # ── Public API ───────────────────────────────────────────────────
-def run_all_skills(crawl_result: CrawlResult, client: HttpClient) -> SiteSkillResults:
+def run_all_skills(
+    crawl_result: CrawlResult,
+    client: HttpClient,
+    *,
+    enable_wayback: bool = True,
+) -> SiteSkillResults:
     """Run all 4 skills' detection scripts against every crawled page and site.
 
     Never raises unhandled exceptions.
@@ -319,7 +352,9 @@ def run_all_skills(crawl_result: CrawlResult, client: HttpClient) -> SiteSkillRe
         res = _run_page_skills(page, client)
         per_page_results.append(res)
 
-    legacy_res = _run_site_legacy_discovery(crawl_result, client)
+    legacy_res = _run_site_legacy_discovery(
+        crawl_result, client, enable_wayback=enable_wayback
+    )
 
     return SiteSkillResults(
         per_page=per_page_results,

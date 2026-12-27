@@ -1,22 +1,85 @@
 {
-  "site": "example.com",
-  "audited_at": "2026-09-20T14:32:00Z",
-  "summary": {
-    "total_findings": 6,
-    "critical": 1,
-    "high": 2,
-    "medium": 3
-  },
-  "findings": [
-    {
-      "id": "F-001",
-      "title": "No JSON-LD structured data on product pages",
-      "severity": "high",
-      "evidence": "Crawled 12 product pages; 0/12 contain schema.org markup.",
-      "suggested_action": {
-        "summary": "Add Product/Offer JSON-LD to every product page.",
-        "priority": "high"
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.local/brand-ai-readiness-audit/report_schema.json",
+  "title": "Brand AI-Readiness Audit Report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "site",
+    "audited_at",
+    "summary",
+    "findings",
+    "audit_confidence",
+    "skills_run"
+  ],
+  "properties": {
+    "site": {
+      "type": "string",
+      "description": "Normalized target URL that was audited."
+    },
+    "audited_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "UTC ISO 8601 timestamp when the report was generated."
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total_findings", "critical", "high", "medium"],
+      "properties": {
+        "total_findings": { "type": "integer", "minimum": 0 },
+        "critical": { "type": "integer", "minimum": 0 },
+        "high": { "type": "integer", "minimum": 0 },
+        "medium": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "title",
+          "severity",
+          "evidence",
+          "suggested_action",
+          "source_skill",
+          "confidence"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "severity": { "type": "string", "enum": ["critical", "high", "medium"] },
+          "evidence": { "type": "string" },
+          "suggested_action": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["summary", "priority"],
+            "properties": {
+              "summary": { "type": "string" },
+              "priority": { "type": "string", "enum": ["critical", "high", "medium"] }
+            }
+          },
+          "source_skill": { "type": "string" },
+          "confidence": { "type": "string", "enum": ["high", "low"] }
+        }
+      }
+    },
+    "audit_confidence": {
+      "type": "string",
+      "enum": ["high", "medium", "low"]
+    },
+    "skills_run": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["skill", "status"],
+        "properties": {
+          "skill": { "type": "string" },
+          "status": { "type": "string", "enum": ["ok", "partial"] }
+        }
       }
     }
-  ]
+  }
 }

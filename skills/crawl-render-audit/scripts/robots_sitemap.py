@@ -1,7 +1,7 @@
 """Robots.txt and sitemap audit script for crawl-render-audit skill."""
 
 from dataclasses import dataclass, field
-import re
+import gzip
 from typing import List, Optional, Tuple
 from urllib.parse import urlparse
 import xml.etree.ElementTree as ET
@@ -24,8 +24,34 @@ def _tag_name(tag: str) -> str:
     return tag.split("}")[-1] if "}" in tag else tag
 
 
+def _maybe_decompress_sitemap(raw_text: str) -> str:
+    """Best-effort decompression if gzipped sitemap bytes were decoded as text."""
+    if not raw_text:
+        return ""
+    # Check gzip magic bytes decoded via latin-1 (requests default for binary without charset)
+    if raw_text.startswith("\x1f\x8b"):
+        try:
+            return gzip.decompress(raw_text.encode("latin-1")).decode("utf-8", errors="replace")
+        except Exception:
+            return raw_text
+    return raw_text
+
+
+def _same_site_host(candidate_url: str, domain: str) -> bool:
+    """Returns True if candidate_url belongs to the same domain (allowing www. equivalence)."""
+    cand_host = urlparse(candidate_url).netloc.lower()
+    if not cand_host:
+        return False
+    base = domain.lower()
+    if base.startswith("www."):
+        base = base[4:]
+    if cand_host.startswith("www."):
+        cand_host = cand_host[4:]
+    return cand_host == base
+
+
 def _parse_sitemap_xml(xml_content: str) -> Tuple[List[str], List[str]]:
-    """Parses sitemap XML content.
+    """Parses sitemap XML content (including gzipped payloads decoded as latin-1).
 
     Returns tuple of (page_urls, sub_sitemap_urls). Never raises on XML parse errors.
     """
@@ -34,6 +60,8 @@ def _parse_sitemap_xml(xml_content: str) -> Tuple[List[str], List[str]]:
 
     if not xml_content or not isinstance(xml_content, str):
         return page_urls, sub_sitemap_urls
+
+    xml_content = _maybe_decompress_sitemap(xml_content)
 
     try:
         root = ET.fromstring(xml_content)
@@ -110,11 +138,11 @@ def audit_robots_and_sitemap(domain: str, client: HttpClient) -> SitemapResult:
                             if sm_url and sm_url not in sitemap_urls_declared:
                                 sitemap_urls_declared.append(sm_url)
 
-        elif robots_res.status == "error" and robots_res.status_code == 404:
+        elif robots_res.status == "error" and robots_res.status_code in (404, 410):
             robots_txt_present = False
             robots_txt_url = None
         else:
-            # Blocked, budget_exhausted, skipped_robots, or non-404 error
+            # Blocked, budget_exhausted, skipped_robots, or non-404/410 error
             robots_txt_present = False
             robots_txt_url = robots_url
             status = "partial"
@@ -130,6 +158,7 @@ def audit_robots_and_sitemap(domain: str, client: HttpClient) -> SitemapResult:
 
         # Harvest URLs from target sitemaps (depth 0 top level, depth 1 index recursion)
         max_urls = 200
+        seen_pages: set[str] = set()
         for sm_url in target_sitemaps:
             if len(discovered_page_urls) >= max_urls:
                 break
@@ -141,7 +170,8 @@ def audit_robots_and_sitemap(domain: str, client: HttpClient) -> SitemapResult:
                 for page in pages:
                     if len(discovered_page_urls) >= max_urls:
                         break
-                    if page not in discovered_page_urls:
+                    if page not in seen_pages and _same_site_host(page, domain):
+                        seen_pages.add(page)
                         discovered_page_urls.append(page)
 
                 # 1 level of index recursion (Depth 1)
@@ -155,7 +185,8 @@ def audit_robots_and_sitemap(domain: str, client: HttpClient) -> SitemapResult:
                             for page in sub_pages:
                                 if len(discovered_page_urls) >= max_urls:
                                     break
-                                if page not in discovered_page_urls:
+                                if page not in seen_pages and _same_site_host(page, domain):
+                                    seen_pages.add(page)
                                     discovered_page_urls.append(page)
 
         return SitemapResult(

@@ -53,6 +53,7 @@ class CrawledPage:
     html: str
     classification: ClassificationResult
     fetch_status: str  # "ok" | "blocked" | "error" | "skipped_robots"
+    fetch_reason: str | None = None
 
 
 @dataclass
@@ -98,6 +99,7 @@ def _fetch_and_wrap(url: str, client: HttpClient) -> CrawledPage:
         html=html,
         classification=classification,
         fetch_status=fetch_status,
+        fetch_reason=result.reason,
     )
 
 
@@ -105,15 +107,16 @@ def _select_sample_urls(
     discovered_urls: list[str],
     *,
     exclude_url: str,
+    max_pages: int = MAX_SAMPLE_PAGES,
 ) -> list[str]:
     """Select a deterministic bounded sample from discovered URLs.
 
     Removes ``exclude_url`` (the homepage) if present in the list,
-    then takes the first ``MAX_SAMPLE_PAGES`` entries.  No
+    then takes the first ``max_pages`` entries.  No
     randomisation — determinism is an explicit rubric criterion.
     """
     filtered = [u for u in discovered_urls if u != exclude_url]
-    return filtered[:MAX_SAMPLE_PAGES]
+    return filtered[:max(0, max_pages)]
 
 
 def _fetch_and_classify_pages(
@@ -132,18 +135,42 @@ def _fetch_and_classify_pages(
     return pages
 
 
+def _is_network_unreachable_failure(page: CrawledPage) -> bool:
+    """Returns True only for DNS/connection/TLS failures, never WAF blocks or robots Disallow."""
+    reason_lower = (page.fetch_reason or "").lower()
+    if page.fetch_status == "blocked":
+        return False
+    if page.fetch_status == "skipped_robots":
+        return any(
+            token in reason_lower
+            for token in ("network/tls error", "timed out", "connection", "name resolution")
+        )
+    if page.fetch_status == "error":
+        return "http " not in reason_lower
+    return False
+
+
 # ── Public API ───────────────────────────────────────────────────
-def crawl_site(domain: str, client: HttpClient) -> CrawlResult:
+def crawl_site(
+    domain: str,
+    client: HttpClient,
+    *,
+    max_sample_pages: int = MAX_SAMPLE_PAGES,
+) -> CrawlResult:
     """Crawl a site: homepage + bounded sample of discovered pages.
 
     Parameters
     ----------
     domain:
         A bare domain (e.g. ``"example.com"``) or a full URL.  The
-        homepage is always ``https://{domain}/`` after normalisation.
+        homepage is always ``https://{domain}/`` after normalisation,
+        with a ``www.`` fallback only on DNS/network/TLS failures
+        (never on WAF blocks or robots.txt Disallow directives).
     client:
         Pre-constructed ``HttpClient`` — this module never creates its
         own.
+    max_sample_pages:
+        Maximum number of additional pages to fetch beyond the homepage.
 
     Returns
     -------
@@ -160,12 +187,26 @@ def crawl_site(domain: str, client: HttpClient) -> CrawlResult:
     # 1. Fetch homepage (always attempted) ──────────────────
     homepage = _fetch_and_wrap(homepage_url, client)
 
+    # Fallback to https://www.<domain>/ only if bare host failed at network/TLS level
+    if (
+        homepage.fetch_status != "ok"
+        and not clean_domain.lower().startswith("www.")
+        and _is_network_unreachable_failure(homepage)
+    ):
+        www_domain = f"www.{clean_domain}"
+        www_homepage = _fetch_and_wrap(f"https://{www_domain}/", client)
+        if www_homepage.fetch_status == "ok":
+            clean_domain = www_domain
+            homepage_url = www_homepage.url
+            homepage = www_homepage
+
     status = "ok"
     reason: str | None = None
 
     if homepage.fetch_status not in ("ok",):
         status = "partial"
-        reason = f"Homepage fetch failed: status={homepage.fetch_status}"
+        detail = f" ({homepage.fetch_reason})" if homepage.fetch_reason else ""
+        reason = f"Homepage fetch failed: status={homepage.fetch_status}{detail}"
 
     # 2. Discover pages via robots/sitemap ──────────────────
     sitemap_result = audit_robots_and_sitemap(clean_domain, client)
@@ -178,6 +219,7 @@ def crawl_site(domain: str, client: HttpClient) -> CrawlResult:
     sample_urls = _select_sample_urls(
         sitemap_result.discovered_page_urls,
         exclude_url=homepage_url,
+        max_pages=max_sample_pages,
     )
 
     # 4. Fetch + classify each sample page ──────────────────

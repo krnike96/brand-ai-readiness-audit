@@ -114,3 +114,9 @@ Tool `skills-ref` is not installed on PATH in the test environment. Manual inspe
 
 ## Conclusion
 The submission zip (`/tmp/brand-ai-readiness-audit-submission.zip`) is 100% verified, clean, self-contained, and ready for submission as-is.
+
+
+## Step 37 Rebuild Verification (2026-12-27)
+- Rebuilt `brand-ai-readiness-audit-submission.zip` after Step 37 real-world hardening, standalone sub-skill CLIs (`scripts/run_skill.py`), formal `report_schema.json`, `example_report.json`, and updated `README.md` / `SKILL.md` files.
+- Confirmed `pyproject.toml`, `codebase.txt`, `.mypy_cache/`, `.ruff_cache/`, `field-research/`, `tests/`, `fixtures/`, and `procedure_notes.md` are excluded.
+- Size: ~74 KB compressed (0.15% of the 50 MB limit) across 46 files/directories.
