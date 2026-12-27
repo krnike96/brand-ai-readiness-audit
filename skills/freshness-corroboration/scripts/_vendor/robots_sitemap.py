@@ -1,12 +1,58 @@
 """Robots.txt and sitemap audit script for crawl-render-audit skill."""
 
-from dataclasses import dataclass, field
 import gzip
+import re
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 from urllib.parse import urlparse
-import xml.etree.ElementTree as ET
+from urllib.robotparser import RobotFileParser
 
 from shared.http_client import HttpClient
+
+AI_SEARCH_CRAWLERS: tuple[str, ...] = (
+    "OAI-SearchBot",
+    "ChatGPT-User",
+    "Claude-SearchBot",
+    "Claude-User",
+    "PerplexityBot",
+    "GrokBot",
+    "Googlebot",
+    "Applebot",
+)
+
+AI_TRAINING_TOKENS: tuple[str, ...] = (
+    "GPTBot",
+    "ClaudeBot",
+    "Google-Extended",
+    "Applebot-Extended",
+    "CCBot",
+    "Bytespider",
+    "Meta-ExternalAgent",
+    "Amazonbot",
+)
+
+
+@dataclass
+class AiCrawlerAccess:
+    """Per-crawler robots.txt allow/block summary for major AI search & training agents."""
+
+    search_bots_allowed: List[str] = field(default_factory=list)
+    search_bots_blocked: List[str] = field(default_factory=list)
+    training_tokens_allowed: List[str] = field(default_factory=list)
+    training_tokens_blocked: List[str] = field(default_factory=list)
+
+
+@dataclass
+class LlmsTxtResult:
+    """Discovery result for optional /llms.txt GEO guidance file."""
+
+    checked: bool
+    present: bool
+    url: Optional[str] = None
+    has_markdown_links: bool = False
+    byte_length: int = 0
+    reason: Optional[str] = None
 
 
 @dataclass
@@ -17,6 +63,55 @@ class SitemapResult:
     discovered_page_urls: List[str] = field(default_factory=list)
     status: str = "ok"  # "ok" | "partial" | "failed"
     reason: Optional[str] = None
+    ai_crawler_access: Optional[AiCrawlerAccess] = None
+    llms_txt: Optional[LlmsTxtResult] = None
+
+
+def parse_robots_sitemaps(robots_text: str) -> List[str]:
+    """Extracts declared Sitemap: directive URLs from robots.txt text."""
+    sitemaps: List[str] = []
+    if not robots_text:
+        return sitemaps
+    for line in robots_text.splitlines():
+        line_clean = line.strip()
+        if line_clean.lower().startswith("sitemap:"):
+            parts = line_clean.split(":", 1)
+            if len(parts) == 2:
+                sm_url = parts[1].strip()
+                if sm_url and sm_url not in sitemaps:
+                    sitemaps.append(sm_url)
+    return sitemaps
+
+
+def analyze_ai_crawler_access(robots_text: str, domain: str) -> AiCrawlerAccess:
+    """Evaluates robots.txt rules for major AI search/citation bots and training tokens."""
+    rp = RobotFileParser()
+    rp.parse(robots_text.splitlines() if robots_text else [])
+    clean_domain = domain.strip().removeprefix("https://").removeprefix("http://").rstrip("/")
+    probe_url = f"https://{clean_domain}/"
+
+    search_allowed: List[str] = []
+    search_blocked: List[str] = []
+    for bot in AI_SEARCH_CRAWLERS:
+        if rp.can_fetch(bot, probe_url):
+            search_allowed.append(bot)
+        else:
+            search_blocked.append(bot)
+
+    training_allowed: List[str] = []
+    training_blocked: List[str] = []
+    for token in AI_TRAINING_TOKENS:
+        if rp.can_fetch(token, probe_url):
+            training_allowed.append(token)
+        else:
+            training_blocked.append(token)
+
+    return AiCrawlerAccess(
+        search_bots_allowed=search_allowed,
+        search_bots_blocked=search_blocked,
+        training_tokens_allowed=training_allowed,
+        training_tokens_blocked=training_blocked,
+    )
 
 
 def _tag_name(tag: str) -> str:
@@ -115,6 +210,52 @@ def _has_budget_above(client: HttpClient, reserve: int) -> bool:
     return rem > reserve
 
 
+def _check_llms_txt(domain: str, client: HttpClient, reserve_requests: int) -> LlmsTxtResult:
+    """Checks for optional /llms.txt without exceeding reserve budget or claiming missing on WAF errors."""
+    llms_url = f"https://{domain}/llms.txt"
+    if not _has_budget_above(client, reserve_requests):
+        return LlmsTxtResult(
+            checked=False,
+            present=False,
+            url=llms_url,
+            reason="skipped to preserve crawl budget",
+        )
+    try:
+        res = client.fetch(llms_url)
+    except Exception as exc:  # noqa: BLE001
+        return LlmsTxtResult(checked=False, present=False, url=llms_url, reason=str(exc))
+
+    if res.status == "ok" and res.text:
+        text = res.text.strip()
+        if not text:
+            return LlmsTxtResult(checked=True, present=False, url=llms_url, byte_length=0, reason="empty file")
+        # Ignore soft-404 HTML pages returned with HTTP 200
+        if text.lower().startswith(("<!doctype html", "<html")):
+            return LlmsTxtResult(
+                checked=True,
+                present=False,
+                url=llms_url,
+                byte_length=len(text.encode("utf-8")),
+                reason="HTML page returned instead of plain-text llms.txt",
+            )
+        has_links = bool(re.search(r"\[[^\]]+\]\(https?://[^)]+\)", text))
+        return LlmsTxtResult(
+            checked=True,
+            present=True,
+            url=llms_url,
+            has_markdown_links=has_links,
+            byte_length=len(text.encode("utf-8")),
+        )
+    if res.status == "error" and res.status_code in (404, 410):
+        return LlmsTxtResult(checked=True, present=False, url=llms_url)
+    return LlmsTxtResult(
+        checked=False,
+        present=False,
+        url=llms_url,
+        reason=res.reason or f"status={res.status}",
+    )
+
+
 def audit_robots_and_sitemap(
     domain: str,
     client: HttpClient,
@@ -147,20 +288,15 @@ def audit_robots_and_sitemap(
         status = "ok"
         reason: Optional[str] = None
 
+        ai_crawler_access: Optional[AiCrawlerAccess] = None
+
         if robots_res.status == "ok":
             robots_txt_present = True
             robots_txt_url = robots_url
 
-            # Extract Sitemap: directives from robots.txt content
             if robots_res.text:
-                for line in robots_res.text.splitlines():
-                    line_clean = line.strip()
-                    if line_clean.lower().startswith("sitemap:"):
-                        parts = line_clean.split(":", 1)
-                        if len(parts) == 2:
-                            sm_url = parts[1].strip()
-                            if sm_url and sm_url not in sitemap_urls_declared:
-                                sitemap_urls_declared.append(sm_url)
+                sitemap_urls_declared = parse_robots_sitemaps(robots_res.text)
+                ai_crawler_access = analyze_ai_crawler_access(robots_res.text, domain)
 
         elif robots_res.status == "error" and robots_res.status_code in (404, 410):
             robots_txt_present = False
@@ -219,6 +355,10 @@ def audit_robots_and_sitemap(
                                     seen_pages.add(page)
                                     discovered_page_urls.append(page)
 
+        llms_txt_result: Optional[LlmsTxtResult] = None
+        if status == "ok":
+            llms_txt_result = _check_llms_txt(domain, client, reserve_requests)
+
         return SitemapResult(
             robots_txt_present=robots_txt_present,
             robots_txt_url=robots_txt_url,
@@ -226,6 +366,8 @@ def audit_robots_and_sitemap(
             discovered_page_urls=discovered_page_urls[:max_urls],
             status=status,
             reason=reason,
+            ai_crawler_access=ai_crawler_access,
+            llms_txt=llms_txt_result,
         )
 
     except Exception as e:
