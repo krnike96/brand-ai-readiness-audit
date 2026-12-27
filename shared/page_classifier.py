@@ -170,6 +170,16 @@ def classify_page(html: str, url: str) -> ClassificationResult:
     signals_map["contact_policy"] = cp_signals
 
     # --- TIE BREAKING & CONFIDENCE SELECTION ---
+    # Storefront homepages (root path) often display many product cards with prices
+    # and "Add to basket/cart" buttons. Unless explicit single-product signals are
+    # present, do not misclassify the homepage as an individual product page.
+    is_root_path = url_path in ("/", "", "/index.html", "/index.php")
+    has_explicit_single_product = any(
+        sig in prod_signals for sig in ("product:json_ld_schema", "product:og_type")
+    )
+    if is_root_path and not has_explicit_single_product and scores.get("home", 0) >= 1:
+        scores["product"] = 0
+
     max_score = max(scores.values())
     if max_score == 0:
         return ClassificationResult(page_type="unknown", confidence="low", signals_matched=[])

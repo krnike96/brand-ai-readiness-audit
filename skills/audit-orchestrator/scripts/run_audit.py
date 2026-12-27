@@ -54,6 +54,7 @@ from report_aggregation import (
     assemble_final_report,
     compute_audit_confidence,
     deduplicate_findings,
+    is_benign_not_applicable,
 )
 from report_builder import (
     _build_crawl_access_findings,
@@ -132,7 +133,10 @@ def _build_skills_run_summary(site_results: SiteSkillResults) -> list[dict[str, 
             for page in site_results.per_page:
                 for attr in attrs:
                     res = getattr(page, attr, None)
-                    if res is None or getattr(res, "status", None) != "ok":
+                    if res is None or (
+                        getattr(res, "status", None) != "ok"
+                        and not is_benign_not_applicable(res)
+                    ):
                         status = "partial"
                         break
                 if status == "partial":
@@ -140,7 +144,10 @@ def _build_skills_run_summary(site_results: SiteSkillResults) -> list[dict[str, 
 
         if skill_name == "freshness-corroboration" and status == "ok":
             leg = site_results.legacy_url_discovery
-            if leg is None or getattr(leg, "status", None) != "ok":
+            if leg is None or (
+                getattr(leg, "status", None) != "ok"
+                and not is_benign_not_applicable(leg)
+            ):
                 status = "partial"
 
         summary.append({"skill": skill_name, "status": status})
@@ -233,7 +240,10 @@ def run_audit(
             validated_url, sitemap_result, render_diff_results, schema_results
         )
         + build_freshness_corroboration_findings(
-            legacy_result, entity_results, fact_results
+            legacy_result,
+            entity_results,
+            fact_results,
+            sampled_page_count=len(site_results.per_page),
         )
         + build_engagement_and_identity_findings(
             orientation_results, mobile_results, identity_results

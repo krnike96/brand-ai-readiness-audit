@@ -23,6 +23,8 @@ class SameAsCheck:
     resolves: bool
     entity_name_match: bool | None  # None if match couldn't be assessed
     reason: str | None = None
+    # "resolved" | "broken" | "unverifiable_robots" | "unverifiable_budget" | "unverifiable_waf"
+    check_status: str | None = None
 
 
 @dataclass
@@ -142,17 +144,27 @@ def _check_same_as_link(
             resolves=False,
             entity_name_match=None,
             reason=f"HTTP fetch exception: {exc}",
+            check_status="broken",
         )
 
     resolves = fetch_res.status == "ok" and fetch_res.status_code is not None and (200 <= fetch_res.status_code <= 299)
 
     if not resolves:
         reason = fetch_res.reason or f"Status: {fetch_res.status}"
+        if fetch_res.status == "skipped_robots":
+            check_status = "unverifiable_robots"
+        elif fetch_res.status == "budget_exhausted":
+            check_status = "unverifiable_budget"
+        elif fetch_res.status == "blocked":
+            check_status = "unverifiable_waf"
+        else:
+            check_status = "broken"
         return SameAsCheck(
             url=same_as_url,
             resolves=False,
             entity_name_match=None,
             reason=reason,
+            check_status=check_status,
         )
 
     entity_name_match: bool | None = None
@@ -168,6 +180,7 @@ def _check_same_as_link(
         resolves=True,
         entity_name_match=entity_name_match,
         reason=None,
+        check_status="resolved",
     )
 
 
@@ -257,13 +270,19 @@ def audit_entity_corroboration(
     html: str,
     client: HttpClient,
     expected_entity_name: str | None = None,
+    same_as_cache: dict[str, SameAsCheck] | None = None,
 ) -> EntityCorroborationResult:
     """Audits entity sameAs links and freshness metadata for a page per SSOT §6.3."""
     try:
         same_as_urls = _extract_same_as_urls(html, url)
         same_as_checks: list[SameAsCheck] = []
         for same_as_url in same_as_urls:
-            check = _check_same_as_link(same_as_url, client, expected_entity_name)
+            if same_as_cache is not None and same_as_url in same_as_cache:
+                check = same_as_cache[same_as_url]
+            else:
+                check = _check_same_as_link(same_as_url, client, expected_entity_name)
+                if same_as_cache is not None:
+                    same_as_cache[same_as_url] = check
             same_as_checks.append(check)
 
         freshness_signals = _extract_freshness_signals(html, url)

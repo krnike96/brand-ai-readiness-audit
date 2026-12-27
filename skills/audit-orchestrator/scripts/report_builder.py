@@ -109,9 +109,21 @@ def _build_crawl_access_findings(crawl_result: CrawlResult) -> list[Finding]:
         return []
 
     detail_suffix = f" Detail: {homepage.fetch_reason}" if homepage.fetch_reason else ""
+    reason_lower = (homepage.fetch_reason or "").lower()
+    is_network_or_dns = any(
+        tok in reason_lower
+        for tok in (
+            "nameresolutionerror",
+            "name or service not known",
+            "failed to resolve",
+            "network/tls error",
+            "connection refused",
+            "connection reset",
+            "request timed out",
+        )
+    )
 
     if homepage.fetch_status == "skipped_robots":
-        reason_lower = (homepage.fetch_reason or "").lower()
         if "disallowed by robots.txt" in reason_lower:
             evidence = (
                 f"The homepage ({homepage.url}) was skipped because the site's "
@@ -121,6 +133,18 @@ def _build_crawl_access_findings(crawl_result: CrawlResult) -> list[Finding]:
             suggestion = (
                 "If AI crawler visibility is desired, review the Disallow rules "
                 "in robots.txt for your public pages."
+            )
+        elif is_network_or_dns and "blocked by waf" not in reason_lower:
+            evidence = (
+                f"The homepage ({homepage.url}) could not be crawled because the "
+                f"domain/robots.txt could not be reached over the network (DNS, "
+                f"connection, or timeout failure). Per this audit's fail-safe "
+                f"policy, no further requests were sent.{detail_suffix} No other "
+                f"checks were run."
+            )
+            suggestion = (
+                "Verify local internet/DNS access, check that the domain name is "
+                "spelled correctly and resolves publicly, and retry the audit."
             )
         else:
             evidence = (
@@ -140,6 +164,15 @@ def _build_crawl_access_findings(crawl_result: CrawlResult) -> list[Finding]:
                 "unreadable to compliant crawlers and AI assistants "
                 "alike, not just to this audit."
             )
+    elif is_network_or_dns:
+        evidence = (
+            f"The homepage ({homepage.url}) could not be reached over the network "
+            f"(status: {homepage.fetch_status}).{detail_suffix} No other checks were run."
+        )
+        suggestion = (
+            "Verify local internet/DNS access and confirm the domain resolves "
+            "and accepts HTTPS connections, then retry."
+        )
     else:
         evidence = (
             f"The homepage ({homepage.url}) could not be reached "
@@ -338,7 +371,11 @@ def build_crawl_render_findings(
     return findings
 
 
-def _build_legacy_url_findings(legacy_result: LegacyDiscoveryResult) -> list[Finding]:
+def _build_legacy_url_findings(
+    legacy_result: LegacyDiscoveryResult,
+    *,
+    sampled_page_count: int | None = None,
+) -> list[Finding]:
     """Generates legacy URL findings from LegacyDiscoveryResult."""
     findings: list[Finding] = []
 
@@ -348,16 +385,19 @@ def _build_legacy_url_findings(legacy_result: LegacyDiscoveryResult) -> list[Fin
     count = len(legacy_result.candidates)
     tier = legacy_result.tier_used or "unknown_tier"
 
-    if legacy_result.total_discovered_count > count:
-        evidence = (
-            f"Found {legacy_result.total_discovered_count} URL(s) absent from homepage and sampled "
-            f"page navigation, discovered via {tier} (showing first {count})."
+    if tier == "sitemap_orphan" and sampled_page_count is not None and sampled_page_count > 0:
+        base_evidence = (
+            f"Found {legacy_result.total_discovered_count} URL(s) in the sitemap absent "
+            f"from links across {sampled_page_count} crawled page(s) (partial sample), "
+            f"discovered via {tier}"
         )
     else:
-        evidence = (
-            f"Found {legacy_result.total_discovered_count} URL(s) absent from homepage and sampled "
-            f"page navigation, discovered via {tier}."
+        base_evidence = (
+            f"Found {legacy_result.total_discovered_count} URL(s) absent from homepage and "
+            f"sampled page navigation, discovered via {tier}"
         )
+
+    evidence = f"{base_evidence} (showing first {count})." if legacy_result.total_discovered_count > count else f"{base_evidence}."
 
     findings.append(
         Finding(
@@ -450,20 +490,40 @@ def _build_staleness_findings(
     return findings
 
 
+def _is_confirmed_broken_sameas(check: SameAsCheck) -> bool:
+    """Returns True only when a sameAs check genuinely failed (not robots/WAF/budget unverifiable)."""
+    if check.resolves:
+        return False
+    status = getattr(check, "check_status", None)
+    if status is None:
+        return True
+    return status == "broken"
+
+
 def _build_entity_ambiguity_findings(
     entity_results: list[EntityCorroborationResult],
 ) -> list[Finding]:
-    """Generates entity ambiguity findings for broken or mismatched sameAs schema links."""
+    """Generates entity ambiguity findings for confirmed broken or mismatched sameAs schema links.
+
+    Deduplicates checks by URL so the same link repeated across pages is counted once.
+    Skips unverifiable checks (robots.txt disallow, WAF block, budget exhausted) so valid
+    official links are never falsely reported as broken.
+    """
     findings: list[Finding] = []
 
     broken_checks: list[SameAsCheck] = []
+    seen_broken: set[str] = set()
     mismatched_checks: list[SameAsCheck] = []
+    seen_mismatched: set[str] = set()
 
     for e_res in entity_results:
         for check in e_res.same_as_checks:
-            if not check.resolves:
-                broken_checks.append(check)
-            elif check.entity_name_match is False:
+            if _is_confirmed_broken_sameas(check):
+                if check.url not in seen_broken:
+                    seen_broken.add(check.url)
+                    broken_checks.append(check)
+            elif check.resolves and check.entity_name_match is False and check.url not in seen_mismatched:
+                seen_mismatched.add(check.url)
                 mismatched_checks.append(check)
 
     finding_index = 1
@@ -518,11 +578,15 @@ def build_freshness_corroboration_findings(
     legacy_result: LegacyDiscoveryResult,
     entity_results: list[EntityCorroborationResult],
     fact_results: list[FactConsistencyResult],
+    *,
+    sampled_page_count: int | None = None,
 ) -> list[Finding]:
     """Turns freshness-corroboration's raw script outputs into Finding objects."""
     findings: list[Finding] = []
 
-    findings.extend(_build_legacy_url_findings(legacy_result))
+    findings.extend(
+        _build_legacy_url_findings(legacy_result, sampled_page_count=sampled_page_count)
+    )
     findings.extend(_build_staleness_findings(entity_results, fact_results))
     findings.extend(_build_entity_ambiguity_findings(entity_results))
 

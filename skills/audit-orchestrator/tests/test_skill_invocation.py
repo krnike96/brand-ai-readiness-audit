@@ -184,6 +184,7 @@ def test_all_skills_called_with_exact_signatures(
         _SAMPLE_HTML,
         client,
         expected_entity_name="Acme",
+        same_as_cache={},
     )
 
     # 5. audit_fact_consistency(url, html, client, external_source_url=external_source_url)
@@ -311,6 +312,7 @@ def test_expected_entity_name_derived_from_entity_disambiguation(
         _SAMPLE_HTML,
         client,
         expected_entity_name="SuperBrand",
+        same_as_cache={},
     )
 
 

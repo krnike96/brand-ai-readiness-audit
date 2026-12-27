@@ -12,6 +12,9 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urldefrag, urljoin, urlparse
+
+from bs4 import BeautifulSoup
 
 # ── sys.path wiring for hyphenated skill directories ─────────────
 _CRAWL_RENDER_SCRIPTS = (
@@ -42,6 +45,12 @@ Bounds runtime per SSOT §7.2 (90 s crawl budget) and the overall
 5-minute audit ceiling.  The homepage is always attempted separately
 and does not count against this cap.
 """
+
+_NON_PAGE_EXTENSIONS: tuple[str, ...] = (
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico",
+    ".css", ".js", ".mjs", ".map", ".json", ".xml", ".txt",
+    ".pdf", ".zip", ".tar", ".gz", ".mp4", ".mp3", ".woff", ".woff2", ".ttf",
+)
 
 
 # ── Data classes ─────────────────────────────────────────────────
@@ -101,6 +110,45 @@ def _fetch_and_wrap(url: str, client: HttpClient) -> CrawledPage:
         fetch_status=fetch_status,
         fetch_reason=result.reason,
     )
+
+
+def _extract_homepage_fallback_urls(homepage_url: str, html: str, domain: str) -> list[str]:
+    """Extracts deterministic same-host internal page URLs from the homepage when no sitemap exists."""
+    if not html:
+        return []
+    base_host = domain.lower().removeprefix("www.")
+    seen: set[str] = set()
+    urls: list[str] = []
+    home_norm = homepage_url.rstrip("/")
+
+    try:
+        soup = BeautifulSoup(html, "lxml")
+    except Exception:  # noqa: BLE001
+        return []
+
+    for a_tag in soup.find_all("a", href=True):
+        raw_href = a_tag.get("href")
+        if not isinstance(raw_href, str):
+            continue
+        href = raw_href.strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:", "tel:", "data:")):
+            continue
+        full_url, _ = urldefrag(urljoin(homepage_url, href))
+        parsed = urlparse(full_url)
+        if parsed.scheme not in ("http", "https"):
+            continue
+        link_host = parsed.netloc.lower().removeprefix("www.")
+        if link_host != base_host:
+            continue
+        path_lower = parsed.path.lower()
+        if path_lower.endswith(_NON_PAGE_EXTENSIONS):
+            continue
+        if full_url.rstrip("/") == home_norm or full_url in seen:
+            continue
+        seen.add(full_url)
+        urls.append(full_url)
+
+    return urls
 
 
 def _select_sample_urls(
@@ -215,9 +263,13 @@ def crawl_site(
         status = "partial"
         reason = sitemap_result.reason or "Sitemap discovery partial"
 
-    # 3. Select bounded sample ──────────────────────────────
+    # 3. Select bounded sample (fall back to homepage links when sitemap yields none)
+    candidate_urls = sitemap_result.discovered_page_urls
+    if not candidate_urls and homepage.fetch_status == "ok" and homepage.html:
+        candidate_urls = _extract_homepage_fallback_urls(homepage_url, homepage.html, clean_domain)
+
     sample_urls = _select_sample_urls(
-        sitemap_result.discovered_page_urls,
+        candidate_urls,
         exclude_url=homepage_url,
         max_pages=max_sample_pages,
     )

@@ -58,3 +58,12 @@ using this skill.
   markers, `ruff`, `mypy`) and regression tests in
   `skills/audit-orchestrator/tests/test_real_world_hardening.py`.
 - Rebuilt and verified submission zip (`brand-ai-readiness-audit-submission.zip`).
+
+## Done (Step 38 — Live 5-Site Audit Bug Fixes)
+- Fixed `F-ENT-001` false positives (`skipped_robots`, `budget_exhausted`, `blocked` mapped to `unverifiable_*` instead of `broken`), deduplicated `sameAs` findings by URL, and added per-run `same_as_cache` (sped up `adobe.com` 27s -> 12s).
+- Added homepage internal-link crawl fallback when no sitemap exists.
+- Fixed storefront homepage misclassification in `shared/page_classifier.py`.
+- Separated DNS/network errors from WAF blocks in `F-ACCESS-001`.
+- Excluded benign "not applicable" freshness reasons from penalizing `audit_confidence` and `skills_run` (`adobe.com`, `python.org`, `books.toscrape.com` now reach `audit_confidence: "high"`).
+- Added crawled page count + `(partial sample)` note to `sitemap_orphan` `F-STALE-001` evidence.
+- Re-tested live on all 5 sites and logged unbiased before/after results (including the remaining Tier 2 `internal_link_orphan` noise and Apple sitemap budget starvation) in `field-research/step38_live_test_fixes.md`.

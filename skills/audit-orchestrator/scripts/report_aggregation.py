@@ -87,12 +87,29 @@ def deduplicate_findings(findings: list[Finding]) -> list[Finding]:
     return deduped
 
 
+_BENIGN_PARTIAL_REASONS: frozenset[str] = frozenset({
+    "no external corroboration source URL available",
+    "no legacy-URL evidence discoverable via sitemap, internal links, or Wayback",
+    "no legacy-URL evidence in sitemap/internal links (Wayback disabled)",
+})
+
+
+def is_benign_not_applicable(res: Any) -> bool:
+    """Returns True when a 'partial' result reflects missing external data, not a failure."""
+    if res is None or getattr(res, "status", None) != "partial":
+        return False
+    reason = getattr(res, "reason", None)
+    return isinstance(reason, str) and reason in _BENIGN_PARTIAL_REASONS
+
+
 def compute_audit_confidence(site_results: SiteSkillResults) -> str:
     """Worst-status-wins aggregate confidence across all raw results.
 
     Counts, across every PageSkillResults and the one
     SiteSkillResults.legacy_url_discovery, how many individual raw results
-    have status == "partial" (or are None) versus status == "ok".
+    failed or were partial due to errors/blocks versus completing cleanly.
+    Benign 'not applicable' results (e.g. site has no Wikipedia sameAs link)
+    are not penalized as audit failures.
     """
     total_slots = 0
     partial_or_none_count = 0
@@ -111,12 +128,14 @@ def compute_audit_confidence(site_results: SiteSkillResults) -> str:
         for attr in skill_attr_names:
             total_slots += 1
             res = getattr(page_res, attr, None)
-            if res is None or getattr(res, "status", None) != "ok":
+            if res is None or (getattr(res, "status", None) != "ok" and not is_benign_not_applicable(res)):
                 partial_or_none_count += 1
 
     total_slots += 1
     legacy_res = site_results.legacy_url_discovery
-    if legacy_res is None or getattr(legacy_res, "status", None) != "ok":
+    if legacy_res is None or (
+        getattr(legacy_res, "status", None) != "ok" and not is_benign_not_applicable(legacy_res)
+    ):
         partial_or_none_count += 1
 
     return compute_completion_confidence(

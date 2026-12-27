@@ -39,6 +39,7 @@ if str(_SHARED_PARENT) not in sys.path:
 from crawl_orchestration import CrawledPage, CrawlResult
 from entity_corroborator import (
     EntityCorroborationResult,
+    SameAsCheck,
     audit_entity_corroboration,
 )
 from entity_disambiguation import (
@@ -212,13 +213,23 @@ def _run_freshness_for_page(
     page: CrawledPage,
     client: HttpClient,
     expected_entity_name: str | None,
+    same_as_cache: dict[str, SameAsCheck] | None = None,
 ) -> tuple[EntityCorroborationResult | None, FactConsistencyResult | None]:
     """Run freshness-corroboration scripts (entity corroboration & fact consistency) for a page."""
     corroboration_res: EntityCorroborationResult | None = None
     try:
-        corroboration_res = audit_entity_corroboration(
-            page.url, page.html, client, expected_entity_name=expected_entity_name
-        )
+        if same_as_cache is not None:
+            corroboration_res = audit_entity_corroboration(
+                page.url,
+                page.html,
+                client,
+                expected_entity_name=expected_entity_name,
+                same_as_cache=same_as_cache,
+            )
+        else:
+            corroboration_res = audit_entity_corroboration(
+                page.url, page.html, client, expected_entity_name=expected_entity_name
+            )
     except Exception:  # noqa: BLE001
         corroboration_res = None
 
@@ -259,6 +270,7 @@ def _run_engagement_for_page(
 def _run_page_skills(
     page: CrawledPage,
     client: HttpClient,
+    same_as_cache: dict[str, SameAsCheck] | None = None,
 ) -> PageSkillResults:
     """Run all per-page skill detection scripts in strict order for one page."""
     if not page.html:
@@ -272,7 +284,7 @@ def _run_page_skills(
     )
 
     entity_corroboration, fact_consistency = _run_freshness_for_page(
-        page, client, expected_entity_name
+        page, client, expected_entity_name, same_as_cache=same_as_cache
     )
 
     orientation, mobile_perf = _run_engagement_for_page(page)
@@ -347,9 +359,10 @@ def run_all_skills(
         pages_to_process.append(crawl_result.homepage)
     pages_to_process.extend(crawl_result.sample_pages)
 
+    same_as_cache: dict[str, SameAsCheck] = {}
     per_page_results: list[PageSkillResults] = []
     for page in pages_to_process:
-        res = _run_page_skills(page, client)
+        res = _run_page_skills(page, client, same_as_cache=same_as_cache)
         per_page_results.append(res)
 
     legacy_res = _run_site_legacy_discovery(

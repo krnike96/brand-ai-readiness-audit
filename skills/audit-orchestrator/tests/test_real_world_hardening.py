@@ -302,3 +302,156 @@ def test_orchestrator_check_deps_and_standalone_subskill_help() -> None:
             check=False,
         )
         assert hproc.returncode == 0, f"{skill} --help failed: {hproc.stderr}"
+
+
+# ── Step 38 regression tests (from live 5-site audit) ─────────────────────────
+
+
+def test_sameas_unverifiable_statuses_do_not_emit_broken_finding() -> None:
+    from entity_corroborator import SameAsCheck, audit_entity_corroboration
+
+    html = """<html><head><script type="application/ld+json">
+    {"@context": "https://schema.org", "@type": "Organization", "sameAs": [
+      "https://www.linkedin.com/company/acme",
+      "http://www.wikidata.org/entity/Q123",
+      "https://twitter.com/acme",
+      "https://dead.example.com/missing"
+    ]}
+    </script></head><body></body></html>"""
+
+    client = MagicMock(spec=HttpClient)
+
+    def fake_fetch(url: str) -> FetchResult:
+        if "linkedin.com" in url:
+            return FetchResult(status="skipped_robots", url=url, reason="Disallowed by robots.txt")
+        if "wikidata.org" in url:
+            return FetchResult(status="budget_exhausted", url=url, reason="Request budget exhausted")
+        if "twitter.com" in url:
+            return FetchResult(status="blocked", url=url, status_code=403, reason="WAF challenge")
+        return FetchResult(status="error", url=url, status_code=404, reason="HTTP 404")
+
+    client.fetch.side_effect = fake_fetch
+    cache: dict[str, SameAsCheck] = {}
+
+    res1 = audit_entity_corroboration("https://example.com/", html, client, same_as_cache=cache)
+    res2 = audit_entity_corroboration("https://example.com/about", html, client, same_as_cache=cache)
+
+    # Cached across pages: each unique sameAs URL fetched exactly once
+    assert client.fetch.call_count == 4
+
+    by_url = {c.url: c for c in res1.same_as_checks}
+    assert by_url["https://www.linkedin.com/company/acme"].check_status == "unverifiable_robots"
+    assert by_url["http://www.wikidata.org/entity/Q123"].check_status == "unverifiable_budget"
+    assert by_url["https://twitter.com/acme"].check_status == "unverifiable_waf"
+    assert by_url["https://dead.example.com/missing"].check_status == "broken"
+
+    findings = build_freshness_corroboration_findings(
+        LegacyDiscoveryResult(status="partial"), [res1, res2], []
+    )
+    ent_findings = [f for f in findings if f.id.startswith("F-ENT-")]
+    assert len(ent_findings) == 1
+    assert "dead.example.com/missing" in ent_findings[0].evidence
+    # Deduplicated across res1 and res2: not "2 broken entity link(s)"
+    assert "broken entity link(s)" not in ent_findings[0].evidence
+
+
+def test_crawl_site_falls_back_to_homepage_links_when_no_sitemap() -> None:
+    home_html = (
+        "<html><body>"
+        '<a href="/books/a">Book A</a>'
+        '<a href="/books/b#reviews">Book B</a>'
+        '<a href="/logo.png">Logo</a>'
+        '<a href="https://external.org/x">External</a>'
+        "</body></html>"
+    )
+    client = MagicMock(spec=HttpClient)
+
+    def fake_fetch(url: str) -> FetchResult:
+        if url == "https://example.com/":
+            return FetchResult(status="ok", url=url, status_code=200, text=home_html)
+        if url.endswith(("/robots.txt", "/sitemap.xml")):
+            return FetchResult(status="error", url=url, status_code=404, reason="HTTP 404")
+        return FetchResult(status="ok", url=url, status_code=200, text="<html><body><h1>Book</h1></body></html>")
+
+    client.fetch.side_effect = fake_fetch
+    res = crawl_site("example.com", client, max_sample_pages=5)
+    sample_urls = [p.url for p in res.sample_pages]
+    assert sample_urls == ["https://example.com/books/a", "https://example.com/books/b"]
+
+
+def test_storefront_homepage_not_classified_as_single_product() -> None:
+    from shared.page_classifier import classify_page
+
+    html = (
+        "<html><head><title>All products | Store</title></head><body>"
+        "<nav><a href='/1'>1</a><a href='/2'>2</a><a href='/3'>3</a><a href='/4'>4</a><a href='/5'>5</a></nav>"
+        "<div class='card'><p>£19.99</p><button>Add to basket</button></div>"
+        "<div class='card'><p>£29.99</p><button>Add to basket</button></div>"
+        "<div class='card'><p>£39.99</p><button>Add to basket</button></div>"
+        "</body></html>"
+    )
+    cls = classify_page(html, "https://store.example.com/")
+    assert cls.page_type != "product"
+
+
+def test_crawl_access_finding_dns_error_does_not_blame_waf() -> None:
+    from crawl_orchestration import CrawlResult
+
+    crawl_res = CrawlResult(
+        homepage=CrawledPage(
+            url="https://nonexistent.invalid/",
+            html="",
+            classification=ClassificationResult(page_type="unknown", confidence="low"),
+            fetch_status="skipped_robots",
+            fetch_reason="robots.txt unreachable (network/TLS error: NameResolutionError)",
+        ),
+        status="partial",
+    )
+    findings = _build_crawl_access_findings(crawl_res)
+    assert len(findings) == 1
+    assert "waf" not in findings[0].evidence.lower()
+    assert "dns" in findings[0].evidence.lower()
+
+
+def test_benign_partial_not_penalized_in_audit_confidence() -> None:
+    from report_aggregation import compute_audit_confidence
+    from skill_invocation import PageSkillResults, SiteSkillResults
+
+    ok_obj = type("Ok", (), {"status": "ok"})()
+    page_res = PageSkillResults(
+        page_url="https://example.com/",
+        render_diff=ok_obj,  # type: ignore[arg-type]
+        schema_extraction=ok_obj,  # type: ignore[arg-type]
+        entity_corroboration=ok_obj,  # type: ignore[arg-type]
+        fact_consistency=FactConsistencyResult(
+            page_url="https://example.com/",
+            external_source_url=None,
+            status="partial",
+            reason="no external corroboration source URL available",
+        ),
+        orientation=ok_obj,  # type: ignore[arg-type]
+        mobile_perf=ok_obj,  # type: ignore[arg-type]
+        entity_disambiguation=ok_obj,  # type: ignore[arg-type]
+    )
+    site_res = SiteSkillResults(
+        per_page=[page_res],
+        legacy_url_discovery=LegacyDiscoveryResult(
+            status="partial",
+            reason="no legacy-URL evidence discoverable via sitemap, internal links, or Wayback",
+        ),
+    )
+    assert compute_audit_confidence(site_res) == "high"
+
+
+def test_stale_finding_evidence_reports_sampled_page_count() -> None:
+    from legacy_url_discovery import LegacyUrlCandidate
+
+    legacy_res = LegacyDiscoveryResult(
+        status="ok",
+        tier_used="sitemap_orphan",
+        total_discovered_count=10,
+        candidates=[LegacyUrlCandidate(url=f"https://example.com/u{i}", source="sitemap_orphan") for i in range(10)],
+    )
+    findings = build_freshness_corroboration_findings(legacy_res, [], [], sampled_page_count=8)
+    assert len(findings) == 1
+    assert "8 crawled page(s) (partial sample)" in findings[0].evidence
