@@ -59,7 +59,11 @@ from report_builder import (
     build_engagement_and_identity_findings,
     build_freshness_corroboration_findings,
 )
-from robots_sitemap import SitemapResult  # type: ignore[import-not-found]
+from robots_sitemap import (  # type: ignore[import-not-found]
+    SitemapResult,
+    analyze_ai_crawler_access,
+    parse_robots_sitemaps,
+)
 from skill_invocation import SiteSkillResults, run_all_skills
 
 from shared.http_client import FetchResult, HttpClient
@@ -123,13 +127,13 @@ def _domain_from_url(url: str) -> str:
     return urlparse(url).netloc
 
 
-def _read_html_source(html_file: str) -> str:
-    """Reads HTML content from a file path or '-' for stdin."""
-    if html_file == "-":
+def _read_text_file(file_path: str, label: str = "HTML") -> str:
+    """Reads text content from a file path or '-' for stdin."""
+    if file_path == "-":
         return sys.stdin.read()
-    path = Path(html_file)
+    path = Path(file_path)
     if not path.is_file():
-        raise ValueError(f"HTML file not found: '{html_file}'")
+        raise ValueError(f"{label} file not found: '{file_path}'")
     return path.read_text(encoding="utf-8", errors="replace")
 
 
@@ -183,12 +187,14 @@ def run_audit(
     user_agent: str | None = None,
     enable_wayback: bool = True,
     html: str | None = None,
+    robots_txt: str | None = None,
 ) -> dict[str, Any]:
     """Runs a full brand AI-readiness audit against the given URL.
 
     When ``html`` is provided, runs strictly offline against that single page
     (no outbound network requests — useful for sandboxed/web environments).
-    Returns a dict matching the fixed report schema (see
+    Optionally pass ``robots_txt`` to run the full AI-crawler access matrix
+    offline as well. Returns a dict matching the fixed report schema (see
     ``references/report_schema.json``).
     """
     validated_url = validate_url(url)
@@ -203,15 +209,27 @@ def run_audit(
             classification=classify_page(html, validated_url),
             fetch_status="ok",
         )
-        crawl_result = CrawlResult(
-            homepage=page,
-            sample_pages=[],
-            sitemap_result=SitemapResult(
+        if robots_txt is not None:
+            offline_sitemap = SitemapResult(
+                robots_txt_present=True,
+                robots_txt_url=f"https://{domain}/robots.txt",
+                sitemap_urls_declared=parse_robots_sitemaps(robots_txt),
+                discovered_page_urls=[],
+                status="ok",
+                reason="offline mode — evaluated supplied robots.txt",
+                ai_crawler_access=analyze_ai_crawler_access(robots_txt, domain),
+            )
+        else:
+            offline_sitemap = SitemapResult(
                 robots_txt_present=False,
                 robots_txt_url=None,
                 status="partial",
                 reason="offline mode — robots.txt and sitemap not fetched",
-            ),
+            )
+        crawl_result = CrawlResult(
+            homepage=page,
+            sample_pages=[],
+            sitemap_result=offline_sitemap,
             status="ok",
         )
         enable_wayback = False
@@ -221,6 +239,12 @@ def run_audit(
             client_kwargs["user_agent"] = user_agent
         client = HttpClient(**client_kwargs)
         crawl_result = crawl_site(domain, client, max_sample_pages=max_pages)
+        if robots_txt is not None and crawl_result.sitemap_result is not None:
+            crawl_result.sitemap_result.robots_txt_present = True
+            crawl_result.sitemap_result.robots_txt_url = f"https://{domain}/robots.txt"
+            crawl_result.sitemap_result.sitemap_urls_declared = parse_robots_sitemaps(robots_txt)
+            crawl_result.sitemap_result.ai_crawler_access = analyze_ai_crawler_access(robots_txt, domain)
+            crawl_result.sitemap_result.status = "ok"
 
     access_findings = _build_crawl_access_findings(crawl_result)
     if access_findings:
@@ -309,6 +333,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Offline mode: path to a saved HTML file (or '-' for stdin). Skips outbound network requests.",
     )
     parser.add_argument(
+        "--robots-file",
+        default=None,
+        help="Optional path to a saved robots.txt file to run the AI-crawler access matrix offline.",
+    )
+    parser.add_argument(
         "--max-pages",
         type=int,
         default=MAX_SAMPLE_PAGES,
@@ -378,7 +407,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        offline_html = _read_html_source(args.html_file) if args.html_file else None
+        offline_html = _read_text_file(args.html_file, "HTML") if args.html_file else None
+        offline_robots = _read_text_file(args.robots_file, "robots.txt") if args.robots_file else None
         report = run_audit(
             args.url,
             max_pages=args.max_pages,
@@ -387,6 +417,7 @@ def main(argv: list[str] | None = None) -> int:
             user_agent=args.user_agent,
             enable_wayback=not args.no_wayback,
             html=offline_html,
+            robots_txt=offline_robots,
         )
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)

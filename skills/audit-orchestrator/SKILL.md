@@ -19,6 +19,7 @@ Use when asked to audit a website's AI discoverability (why a brand is missing, 
 - `url` (required): website URL or domain, e.g. `https://example.com` or `example.com`.
 - Optional flags:
   - `--html-file PATH`: **offline mode** (use `-` to read HTML from stdin). Skips all outbound network requests — ideal for sandboxed/web environments or local HTML snapshots.
+  - `--robots-file PATH`: optional saved `robots.txt` to evaluate the full AI-crawler access matrix (`OAI-SearchBot`, `GPTBot`, `Claude-SearchBot`, `ClaudeBot`, `PerplexityBot`, `GrokBot`, `Googlebot`, `Google-Extended`, etc.) offline or when WAF-blocked.
   - `--max-pages N` (default `15`): cap sample pages crawled beyond homepage.
   - `--timeout SEC` (default `8`): per-request HTTP timeout.
   - `--budget N` (default `40`): total HTTP request budget (strictly respects `robots.txt`).
@@ -44,7 +45,7 @@ Use when asked to audit a website's AI discoverability (why a brand is missing, 
      ```
    - **Offline HTML mode (no network needed):**
      ```bash
-     python3 scripts/run_audit.py <url> --html-file <path-or-dash>
+     python3 scripts/run_audit.py <url> --html-file <path-or-dash> [--robots-file robots.txt]
      ```
    - Stdout contains **ONLY** the JSON report (diagnostics go to stderr). Exit code `0` = success; non-zero = read the error from stderr.
    - If shell execution is unavailable but Python imports work, use:
