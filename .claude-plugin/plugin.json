@@ -1,0 +1,20 @@
+{
+  "name": "brand-ai-readiness-audit",
+  "displayName": "Brand AI-Readiness Audit",
+  "version": "1.1.0",
+  "description": "Read-only AI discoverability and on-site engagement audit skills (orchestrator + 4 standalone sub-skills) with live URL and offline HTML modes.",
+  "author": {
+    "name": "krnike96",
+    "url": "https://github.com/krnike96"
+  },
+  "homepage": "https://github.com/krnike96/brand-ai-readiness-audit",
+  "repository": "https://github.com/krnike96/brand-ai-readiness-audit",
+  "license": "MIT",
+  "keywords": [
+    "agent-skills",
+    "seo",
+    "ai-readiness",
+    "structured-data",
+    "audit"
+  ]
+}

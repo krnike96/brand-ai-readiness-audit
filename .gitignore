@@ -1,8 +1,9 @@
-.venv/
 __pycache__/
 *.pyc
 .pytest_cache/
-.python-version
-codebase.py
+.mypy_cache/
+.ruff_cache/
+.venv/
+.DS_Store
 codebase.txt
-Brand_AI_Readiness_Audit_SSOT.docx
+dist/

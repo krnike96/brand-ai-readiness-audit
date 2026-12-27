@@ -6,25 +6,19 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-# Add crawl-render-audit scripts directory to sys.path to handle hyphenated folder names
-CRA_SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "crawl-render-audit" / "scripts"
-if str(CRA_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(CRA_SCRIPTS_DIR))
-
-# Add freshness-corroboration scripts directory to sys.path
-FRESHNESS_SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "freshness-corroboration" / "scripts"
-if str(FRESHNESS_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(FRESHNESS_SCRIPTS_DIR))
-
-# Add engagement-audit scripts directory to sys.path
-ENGAGEMENT_SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "engagement-audit" / "scripts"
-if str(ENGAGEMENT_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(ENGAGEMENT_SCRIPTS_DIR))
-
-# Add identity-clarity-audit scripts directory to sys.path
-IDENTITY_SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "identity-clarity-audit" / "scripts"
-if str(IDENTITY_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(IDENTITY_SCRIPTS_DIR))
+# sys.path wiring (supports both repo layout and standalone _vendor bundle)
+_AO_SCRIPTS_DIR = Path(__file__).resolve().parent
+_SKILLS_DIR = _AO_SCRIPTS_DIR.parent.parent
+_VENDOR_DIR = _AO_SCRIPTS_DIR / "_vendor"
+for _p in (
+    _VENDOR_DIR,
+    _SKILLS_DIR / "crawl-render-audit" / "scripts",
+    _SKILLS_DIR / "freshness-corroboration" / "scripts",
+    _SKILLS_DIR / "engagement-audit" / "scripts",
+    _SKILLS_DIR / "identity-clarity-audit" / "scripts",
+):
+    if _p.is_dir() and str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 from crawl_orchestration import CrawlResult
 from entity_corroborator import (  # type: ignore[import-not-found, import-untyped]

@@ -10,10 +10,13 @@ from urllib.parse import urldefrag, urlparse
 
 from shared.http_client import FetchResult, HttpClient
 
-# Add crawl-render-audit scripts directory to sys.path to access SitemapResult
-_CRA_SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "crawl-render-audit" / "scripts"
-if str(_CRA_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_CRA_SCRIPTS_DIR))
+# Add _vendor or sibling crawl-render-audit scripts directory to sys.path for SitemapResult
+_THIS_DIR = Path(__file__).resolve().parent
+_VENDOR_DIR = _THIS_DIR / "_vendor"
+_CRA_SCRIPTS_DIR = _THIS_DIR.parent.parent / "crawl-render-audit" / "scripts"
+for _p in (_VENDOR_DIR, _CRA_SCRIPTS_DIR):
+    if _p.is_dir() and str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 from robots_sitemap import (  # type: ignore[import-not-found, import-untyped]
     SitemapResult,

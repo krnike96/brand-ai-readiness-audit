@@ -76,3 +76,11 @@ using this skill.
 - Added Wikidata `Special:EntityData/Q....json` parsing in `entity_corroborator.py` and `fact_consistency.py` after `apple.com`'s live run exposed content-negotiated JSON redirects causing a false `F-ENT-001` ("Mismatched entity sameAs link") on `Q312`.
   - Live result: `apple.com` false `F-ENT-001` completely gone (only low-confidence `F-STALE-001` remaining).
 - Added 3 regression tests (`190 passed, 6 deselected` offline).
+
+## Done (Step 40 — Portability, Standalone Bundles & Plugin Manifests)
+- Added `scripts/sync_bundles.py` to vendor `shared/` and detection scripts into each skill's `scripts/_vendor/` folder + slim runtime `requirements.txt` in all 5 skills.
+- Added offline `--html-file` / stdin (`-`) mode to `run_audit.py` and all 4 `run_skill.py` entrypoints (capping offline `audit_confidence` at `"medium"`).
+- Added native `plugin.json` (Antigravity), `.claude-plugin/plugin.json`, and `.claude-plugin/marketplace.json` (Claude Code).
+- Cleaned up all 5 `SKILL.md` frontmatters/paths (removed non-standard `allowed-tools`, unified relative paths).
+- Rewrote `README.md` with free install instructions for `skills.sh`, Claude Code, Antigravity, Codex, OpenCode, Hermes Agent, Claude Web zip, and plain Python.
+- Verified all 5 skills run cleanly when isolated in `/tmp/` and built `dist/audit-orchestrator.zip` (single top-level folder).

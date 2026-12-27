@@ -13,28 +13,28 @@ from urllib.parse import urldefrag, urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
-# ── sys.path wiring for hyphenated skill directories ─────────────
+# ── sys.path wiring (supports both repo layout and standalone _vendor bundle) ─
 _AO_SCRIPTS_DIR = Path(__file__).resolve().parent
 _SKILLS_DIR = _AO_SCRIPTS_DIR.parent.parent
+_VENDOR_DIR = _AO_SCRIPTS_DIR / "_vendor"
 
 _CRAWL_RENDER_SCRIPTS = _SKILLS_DIR / "crawl-render-audit" / "scripts"
 _FRESHNESS_SCRIPTS = _SKILLS_DIR / "freshness-corroboration" / "scripts"
 _ENGAGEMENT_SCRIPTS = _SKILLS_DIR / "engagement-audit" / "scripts"
 _IDENTITY_SCRIPTS = _SKILLS_DIR / "identity-clarity-audit" / "scripts"
+_SHARED_PARENT = _SKILLS_DIR.parent
 
 for _p in (
     _AO_SCRIPTS_DIR,
+    _VENDOR_DIR,
     _CRAWL_RENDER_SCRIPTS,
     _FRESHNESS_SCRIPTS,
     _ENGAGEMENT_SCRIPTS,
     _IDENTITY_SCRIPTS,
+    _SHARED_PARENT,
 ):
-    if str(_p) not in sys.path:
+    if _p.is_dir() and str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
-
-_SHARED_PARENT = _SKILLS_DIR.parent
-if str(_SHARED_PARENT) not in sys.path:
-    sys.path.insert(0, str(_SHARED_PARENT))
 
 from crawl_orchestration import CrawledPage, CrawlResult
 from entity_corroborator import (

@@ -3,14 +3,14 @@
 Callable two ways, so the invoking agent can use whichever its
 environment supports:
 
-1. As a subprocess: ``python3 run_audit.py <url> [options]`` — prints
-   the final JSON report to stdout, and ONLY the JSON report (no other
-   output on stdout; diagnostics go to stderr) so a calling agent can
-   safely capture and parse stdout directly.
-2. As an importable function: ``from run_audit import run_audit;
-   report = run_audit("https://example.com")`` — returns the report as
-   a Python dict (already JSON-serializable), for an agent that
-   executes Python directly rather than shelling out.
+1. As a subprocess:
+   - Live mode: ``python3 run_audit.py <url> [options]``
+   - Offline mode (no network needed): ``python3 run_audit.py <url> --html-file page.html``
+     (use ``-`` to read HTML from stdin)
+   Prints ONLY the final JSON report to stdout (diagnostics go to stderr).
+2. As an importable function:
+   ``from run_audit import run_audit; report = run_audit("https://example.com")``
+   or offline: ``run_audit("https://example.com", html="<html>...</html>")``.
 """
 
 from __future__ import annotations
@@ -24,28 +24,25 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-# sys.path wiring for hyphenated directories and shared modules
+# sys.path wiring (supports both repo layout and standalone _vendor bundle)
 AO_SCRIPTS_DIR = Path(__file__).resolve().parent
+VENDOR_DIR = AO_SCRIPTS_DIR / "_vendor"
 SKILLS_DIR = AO_SCRIPTS_DIR.parent.parent
 PROJECT_ROOT = SKILLS_DIR.parent
 
-_CRAWL_RENDER_SCRIPTS = SKILLS_DIR / "crawl-render-audit" / "scripts"
-_FRESHNESS_SCRIPTS = SKILLS_DIR / "freshness-corroboration" / "scripts"
-_ENGAGEMENT_SCRIPTS = SKILLS_DIR / "engagement-audit" / "scripts"
-_IDENTITY_SCRIPTS = SKILLS_DIR / "identity-clarity-audit" / "scripts"
-
 for _p in (
     AO_SCRIPTS_DIR,
-    _CRAWL_RENDER_SCRIPTS,
-    _FRESHNESS_SCRIPTS,
-    _ENGAGEMENT_SCRIPTS,
-    _IDENTITY_SCRIPTS,
+    VENDOR_DIR,
+    SKILLS_DIR / "crawl-render-audit" / "scripts",
+    SKILLS_DIR / "freshness-corroboration" / "scripts",
+    SKILLS_DIR / "engagement-audit" / "scripts",
+    SKILLS_DIR / "identity-clarity-audit" / "scripts",
     PROJECT_ROOT,
 ):
-    if str(_p) not in sys.path:
+    if _p.is_dir() and str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from crawl_orchestration import MAX_SAMPLE_PAGES, crawl_site
+from crawl_orchestration import MAX_SAMPLE_PAGES, CrawledPage, CrawlResult, crawl_site
 from legacy_url_discovery import (  # type: ignore[import-not-found]
     LegacyDiscoveryResult,
 )
@@ -65,10 +62,22 @@ from report_builder import (
 from robots_sitemap import SitemapResult  # type: ignore[import-not-found]
 from skill_invocation import SiteSkillResults, run_all_skills
 
-from shared.http_client import HttpClient
+from shared.http_client import FetchResult, HttpClient
+from shared.page_classifier import classify_page
 
 DEFAULT_SCHEME = "https"
 REQUIRED_MODULES: tuple[str, ...] = ("bs4", "extruct", "lxml", "pydantic", "requests")
+
+
+class _OfflineHttpClient(HttpClient):
+    """No-network HttpClient stub used for offline --html-file / stdin audits."""
+
+    def fetch(self, url: str) -> FetchResult:
+        return FetchResult(
+            status="skipped_robots",
+            url=url,
+            reason="offline mode — outbound network disabled",
+        )
 
 
 def check_dependencies() -> list[str]:
@@ -112,6 +121,16 @@ def validate_url(url: str) -> str:
 def _domain_from_url(url: str) -> str:
     """Extracts netloc domain from a validated URL."""
     return urlparse(url).netloc
+
+
+def _read_html_source(html_file: str) -> str:
+    """Reads HTML content from a file path or '-' for stdin."""
+    if html_file == "-":
+        return sys.stdin.read()
+    path = Path(html_file)
+    if not path.is_file():
+        raise ValueError(f"HTML file not found: '{html_file}'")
+    return path.read_text(encoding="utf-8", errors="replace")
 
 
 def _build_skills_run_summary(site_results: SiteSkillResults) -> list[dict[str, Any]]:
@@ -163,9 +182,12 @@ def run_audit(
     budget: int = 40,
     user_agent: str | None = None,
     enable_wayback: bool = True,
+    html: str | None = None,
 ) -> dict[str, Any]:
     """Runs a full brand AI-readiness audit against the given URL.
 
+    When ``html`` is provided, runs strictly offline against that single page
+    (no outbound network requests — useful for sandboxed/web environments).
     Returns a dict matching the fixed report schema (see
     ``references/report_schema.json``).
     """
@@ -173,12 +195,32 @@ def run_audit(
     domain = _domain_from_url(validated_url)
     start_time = time.monotonic()
 
-    client_kwargs: dict[str, Any] = {"timeout": timeout, "request_budget": budget}
-    if user_agent:
-        client_kwargs["user_agent"] = user_agent
-    client = HttpClient(**client_kwargs)
-
-    crawl_result = crawl_site(domain, client, max_sample_pages=max_pages)
+    if html is not None:
+        client: HttpClient = _OfflineHttpClient(timeout=timeout, request_budget=0)
+        page = CrawledPage(
+            url=validated_url,
+            html=html,
+            classification=classify_page(html, validated_url),
+            fetch_status="ok",
+        )
+        crawl_result = CrawlResult(
+            homepage=page,
+            sample_pages=[],
+            sitemap_result=SitemapResult(
+                robots_txt_present=False,
+                robots_txt_url=None,
+                status="partial",
+                reason="offline mode — robots.txt and sitemap not fetched",
+            ),
+            status="ok",
+        )
+        enable_wayback = False
+    else:
+        client_kwargs: dict[str, Any] = {"timeout": timeout, "request_budget": budget}
+        if user_agent:
+            client_kwargs["user_agent"] = user_agent
+        client = HttpClient(**client_kwargs)
+        crawl_result = crawl_site(domain, client, max_sample_pages=max_pages)
 
     access_findings = _build_crawl_access_findings(crawl_result)
     if access_findings:
@@ -194,9 +236,6 @@ def run_audit(
 
     elapsed = time.monotonic() - start_time
     if elapsed > CRAWL_PHASE_BUDGET_SECONDS:
-        # Crawl alone blew its budget — skip skill invocation entirely,
-        # return an honest, low-confidence report rather than risk
-        # exceeding global ceiling.
         return assemble_final_report(
             validated_url,
             findings=[],
@@ -252,6 +291,8 @@ def run_audit(
 
     deduped = deduplicate_findings(all_findings)
     confidence = compute_audit_confidence(site_results)
+    if html is not None and confidence == "high":
+        confidence = "medium"
     skills_run = _build_skills_run_summary(site_results)
 
     return assemble_final_report(validated_url, deduped, confidence, skills_run)
@@ -262,6 +303,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         description="Run the brand AI-readiness audit marketplace against a target URL.",
     )
     parser.add_argument("url", nargs="?", help="Target website URL or bare domain")
+    parser.add_argument(
+        "--html-file",
+        default=None,
+        help="Offline mode: path to a saved HTML file (or '-' for stdin). Skips outbound network requests.",
+    )
     parser.add_argument(
         "--max-pages",
         type=int,
@@ -328,10 +374,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.url:
         print("Error: missing required URL argument.", file=sys.stderr)
-        print("Usage: python3 run_audit.py <url>", file=sys.stderr)
+        print("Usage: python3 run_audit.py <url> [--html-file page.html]", file=sys.stderr)
         return 1
 
     try:
+        offline_html = _read_html_source(args.html_file) if args.html_file else None
         report = run_audit(
             args.url,
             max_pages=args.max_pages,
@@ -339,6 +386,7 @@ def main(argv: list[str] | None = None) -> int:
             budget=args.budget,
             user_agent=args.user_agent,
             enable_wayback=not args.no_wayback,
+            html=offline_html,
         )
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)

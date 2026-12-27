@@ -536,3 +536,71 @@ def test_wikidata_entitydata_json_matches_expected_brand() -> None:
     assert res.same_as_checks[0].resolves is True
     assert res.same_as_checks[0].check_status == "resolved"
     assert res.same_as_checks[0].entity_name_match is True
+
+
+# ── Step 40 regression tests (portability, _vendor sync, offline mode) ────────
+
+
+def test_vendor_bundles_are_in_sync() -> None:
+    proc = subprocess.run(
+        [sys.executable, str(PROJECT_ROOT / "scripts" / "sync_bundles.py"), "--check"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_offline_html_mode_orchestrator_and_subskills(tmp_path: Path) -> None:
+    sample = tmp_path / "page.html"
+    sample.write_text(
+        '<html><head><title>Widget | Acme</title>'
+        '<meta name="viewport" content="width=device-width"></head>'
+        "<body><h1>Widget</h1><p>$19.99</p><button>Add to cart</button></body></html>",
+        encoding="utf-8",
+    )
+
+    ao_proc = subprocess.run(
+        [
+            sys.executable,
+            str(AO_SCRIPTS / "run_audit.py"),
+            "https://example.com/products/widget",
+            "--html-file",
+            str(sample),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ao_proc.returncode == 0, ao_proc.stderr
+    report = json.loads(ao_proc.stdout)
+    assert report["site"] == "https://example.com/products/widget"
+    assert report["audit_confidence"] in ("medium", "low")
+    assert any(f["id"] == "F-SCH-001" for f in report["findings"])
+
+    # Also test stdin mode ('-') on engagement-audit
+    eng_proc = subprocess.run(
+        [
+            sys.executable,
+            str(SKILLS_DIR / "engagement-audit" / "scripts" / "run_skill.py"),
+            "https://example.com/products/widget",
+            "--html-file",
+            "-",
+        ],
+        input=sample.read_text(encoding="utf-8"),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert eng_proc.returncode == 0, eng_proc.stderr
+    eng_data = json.loads(eng_proc.stdout)
+    assert eng_data["skill"] == "engagement-audit"
+    assert eng_data["orientation"]["heading_matches_intent"] is True
+
+
+def test_plugin_manifests_are_valid_json() -> None:
+    for rel in ("plugin.json", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"):
+        path = PROJECT_ROOT / rel
+        assert path.is_file(), f"Missing manifest: {rel}"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert data.get("name") == "brand-ai-readiness-audit"

@@ -16,18 +16,15 @@ from urllib.parse import urldefrag, urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
-# ── sys.path wiring for hyphenated skill directories ─────────────
-_CRAWL_RENDER_SCRIPTS = (
-    Path(__file__).resolve().parent.parent.parent
-    / "crawl-render-audit"
-    / "scripts"
-)
-if str(_CRAWL_RENDER_SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(_CRAWL_RENDER_SCRIPTS))
+# ── sys.path wiring (supports both repo layout and standalone _vendor bundle) ─
+_AO_SCRIPTS_DIR = Path(__file__).resolve().parent
+_VENDOR_DIR = _AO_SCRIPTS_DIR / "_vendor"
+_CRAWL_RENDER_SCRIPTS = _AO_SCRIPTS_DIR.parent.parent / "crawl-render-audit" / "scripts"
+_SHARED_PARENT = _AO_SCRIPTS_DIR.parent.parent.parent
 
-_SHARED_PARENT = Path(__file__).resolve().parent.parent.parent.parent
-if str(_SHARED_PARENT) not in sys.path:
-    sys.path.insert(0, str(_SHARED_PARENT))
+for _p in (_VENDOR_DIR, _CRAWL_RENDER_SCRIPTS, _SHARED_PARENT):
+    if _p.is_dir() and str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 from robots_sitemap import (
     SitemapResult,

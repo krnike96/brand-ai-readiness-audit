@@ -1,0 +1,25 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "brand-ai-readiness-audit",
+  "owner": {
+    "name": "krnike96",
+    "url": "https://github.com/krnike96"
+  },
+  "metadata": {
+    "description": "Portable, read-only Brand AI-Readiness Audit skills for AI discoverability and on-site engagement.",
+    "version": "1.1.0"
+  },
+  "plugins": [
+    {
+      "name": "brand-ai-readiness-audit",
+      "description": "Full brand AI-readiness audit orchestrator plus 4 standalone audit skills (crawl/render, freshness/corroboration, engagement, identity clarity).",
+      "version": "1.1.0",
+      "author": {
+        "name": "krnike96"
+      },
+      "source": "./",
+      "category": "productivity",
+      "keywords": ["agent-skills", "seo", "ai-visibility", "structured-data", "audit"]
+    }
+  ]
+}

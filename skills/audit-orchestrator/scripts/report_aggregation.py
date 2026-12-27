@@ -15,13 +15,14 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-# Ensure scripts directory and project root (for shared) are in sys.path
+# Ensure scripts directory, standalone _vendor bundle, and project root are in sys.path
 AO_SCRIPTS_DIR = Path(__file__).resolve().parent
+VENDOR_DIR = AO_SCRIPTS_DIR / "_vendor"
 SKILLS_DIR = AO_SCRIPTS_DIR.parent.parent
 PROJECT_ROOT = SKILLS_DIR.parent
 
-for _p in (AO_SCRIPTS_DIR, PROJECT_ROOT):
-    if str(_p) not in sys.path:
+for _p in (AO_SCRIPTS_DIR, VENDOR_DIR, PROJECT_ROOT):
+    if _p.is_dir() and str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
 from report_builder import Finding

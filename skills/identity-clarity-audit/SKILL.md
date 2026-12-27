@@ -2,43 +2,31 @@
 name: identity-clarity-audit
 description: Audits a website for brand and product entity disambiguation — missing Organization/sameAs markup where name collision is plausible, and product category signals that rely on marketing copy instead of structured data. Use when diagnosing category or entity misclassification by AI assistants.
 license: MIT
-compatibility: Requires network access (outbound HTTP/HTTPS); Python 3.10+; packages from requirements.txt.
-allowed-tools: http-fetch python-subprocess
+compatibility: Python 3.10+ with packages in requirements.txt. Live URL mode requires outbound HTTP/HTTPS; offline mode (--html-file) works with no network access.
+metadata:
+  author: krnike96
+  version: "1.1.0"
 ---
 
 # Identity & Clarity Audit
 
-## When to use
-Use either **standalone** on a single URL to inspect brand and product
-category disambiguation signals, or **via `audit-orchestrator`** as part
-of a full brand AI-readiness audit.
+Self-contained skill (runtime helpers bundled under `scripts/_vendor/`). Run commands relative to this skill directory.
 
-## Standalone usage
+## Usage
+Check dependencies first if needed (`pip install -r requirements.txt`), then run:
 ```bash
+# Live URL
 python3 scripts/run_skill.py <url> [--timeout 8] [--pretty]
+
+# Offline HTML (no network required; use - for stdin)
+python3 scripts/run_skill.py <url> --html-file <path-or-dash> [--pretty]
 ```
-Outputs JSON with `entity_disambiguation` results. Diagnostics go to
-stderr.
 
-## Inputs
-- Standalone: target URL or domain.
-- Orchestrated: per-page URL, already-fetched HTML, and its
-  `ClassificationResult`.
-
-## Procedure
-`scripts/entity_disambiguation.py`'s `audit_entity_disambiguation()`:
-1. Extracts a brand name from `Organization`/`Brand`-typed JSON-LD
-   (including `@graph` blocks) and flags whether it is short/generic
-   enough for plausible name collision (coarse length/pattern heuristic,
-   not full NLP).
-2. Checks for disambiguating schema (`sameAs`, `address`,
-   `foundingDate`) alongside that brand name.
-3. On product-classified pages, checks whether category assignment uses
-   structured data (`Product.category` or `BreadcrumbList` with 2+
-   levels) rather than relying solely on unstructured marketing copy.
+## What it checks
+`scripts/entity_disambiguation.py`:
+1. Extracts brand name from `Organization`/`Brand` JSON-LD (including `@graph`) and flags short/generic names where collision is plausible (coarse heuristic, not full NLP).
+2. Checks for disambiguating schema (`sameAs`, `address`, `foundingDate`).
+3. On product-classified pages, checks for structured category data (`Product.category` or `BreadcrumbList` with 2+ levels) vs descriptive copy only.
 
 ## Output
-Raw diagnostic results (`EntityDisambiguationResult`). When run via
-`audit-orchestrator`, these become `F-ID-` findings capped at `medium`
-severity as proactive entity-quality recommendations rather than hard
-defects.
+JSON with `entity_disambiguation`. Treat findings as proactive entity-quality recommendations rather than hard defects.
